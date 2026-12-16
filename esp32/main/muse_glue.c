@@ -613,18 +613,15 @@ static void boot_task(void *arg) {
     (void)arg;
     xEventGroupWaitBits(s_ready, BIT_STORAGE, pdFALSE, pdTRUE, portMAX_DELAY);
     load_creds();
-    // 屏上图文推送：轮询网关 /screen，有图就用 image_fetch 画到屏幕上。
-    // 放在这里而不是 voice_init 旁：Muse 板子不编译 CONFIG_HOMEHUB_VOICE 那条路径。
-    screen_push_start();
-    // 待机状态页：轮询网关 /status，空闲时在屏幕下方写时钟、天气和用量。
-    idle_status_start();
-    // 自动 OTA：开机 20 秒后问网关有没有新固件，有就下到另一个 app 槽并重启切换。
-    ota_poll_start();
     ESP_LOGI("link.main", "mem before app: free int %u, largest %u, free psram %u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     muse_app_run(muse_board_get());
+    // 等 muse_app_run 初始化完设置/UI/音频后再起网关后台任务，避免启动竞态。
+    screen_push_start();
+    idle_status_start();
+    ota_poll_start();
     xEventGroupSetBits(s_ready, BIT_MUSE);
     stack_monitor_record(NULL);
     vTaskDelete(NULL);

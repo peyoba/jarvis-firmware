@@ -27,14 +27,11 @@
 
 #include "muse_wifi.h"
 #include "muse_mem.h"
-#include "muse_settings.h"
+#include "muse_gateway.h"
 #include "muse_state.h"
 #include "muse_ui.h"
 
 static const char *TAG = "muse_chat_jarvis";
-
-#define JARVIS_DEFAULT_HOST "192.168.0.114"
-#define JARVIS_DEFAULT_PORT 18888
 
 static char s_input_mode[16] = "auto";
 static volatile bool s_mode_dirty = false;
@@ -113,46 +110,18 @@ static SemaphoreHandle_t s_lock = NULL;
 static volatile bool s_turn_active = false;
 static volatile bool s_abort_request = false;
 
-static void utf8_clean_tail(char *s) {
-    if (!s || !s[0]) return;
-    size_t len = strlen(s);
-    size_t i = len;
-    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) {
-        i--;
-    }
-    if (i > 0 && ((unsigned char)s[i - 1] & 0x80)) {
-        unsigned char lead = (unsigned char)s[i - 1];
-        size_t expected = 1;
-        if ((lead & 0xE0) == 0xC0) expected = 2;
-        else if ((lead & 0xF0) == 0xE0) expected = 3;
-        else if ((lead & 0xF8) == 0xF0) expected = 4;
-        if (len - (i - 1) < expected) {
-            s[i - 1] = '\0';
-        }
-    }
-}
-
 static void post_event(muse_hatch_ev_t type, const char *text) {
     if (!s_event_q) return;
     jarvis_event_t ev;
     ev.type = type;
     strlcpy(ev.text, text ? text : "", sizeof(ev.text));
-    utf8_clean_tail(ev.text);
+    muse_utf8_clean_tail(ev.text);
     xQueueSend(s_event_q, &ev, pdMS_TO_TICKS(50));
 }
 
-/*
- * 网关配了访问令牌时，写请求（/chat、改模式）要带上它。令牌和网关地址一样存在
- * NVS 里（hatch.token），由网关控制台写开发板地址时通过串口一起写进来。
- * 旧版伴侣网关不认这个头，带上也无妨。
- */
 static void jarvis_set_auth(esp_http_client_handle_t client)
 {
-    char *token = heap_caps_malloc(MUSE_TOKEN_MAX + 1, MUSE_BIG_CAPS);
-    if (!token) return;
-    muse_settings_hatch_token(token);
-    if (token[0]) esp_http_client_set_header(client, "X-Jarvis-Token", token);
-    free(token);
+    (void)muse_gateway_set_auth(client);
 }
 
 /* ---------------- 输入模式同步（浏览器面板 <-> 板端） ---------------- */
@@ -233,17 +202,15 @@ static void jarvis_mode_sync_task(void *arg)
             continue;
         }
 
-        char host[64];
-        muse_settings_hatch_host(host);
-        if (!host[0] || !strcmp(host, "hatch.metaaivm.com")) {
-            strlcpy(host, JARVIS_DEFAULT_HOST, sizeof(host));
-        }
-
+        char path[96];
         if (s_mode_dirty) {
             /* 开源网关只认 POST 改模式，并且要带令牌；旧版伴侣网关只有 GET，POST 会回 404。 */
             int status;
-            snprintf(url, sizeof(url), "http://%s:%d/mode?set=%s&simple=1",
-                     host, JARVIS_DEFAULT_PORT, s_input_mode);
+            snprintf(path, sizeof(path), "/mode?set=%s&simple=1", s_input_mode);
+            if (!muse_gateway_url(path, url, sizeof(url))) {
+                vTaskDelay(pdMS_TO_TICKS(2000));
+                continue;
+            }
             bool ok = jarvis_mode_request(url, true, body, sizeof(body), &status);
             if (!ok && (status == 404 || status == 405)) {
                 ok = jarvis_mode_request(url, false, body, sizeof(body), NULL);
@@ -254,6 +221,7 @@ static void jarvis_mode_sync_task(void *arg)
             if (ok) {
                 s_mode_dirty = false;
                 s_mode_auth_warned = false;
+                muse_gateway_mark_healthy();
                 if (jarvis_parse_mode(body, remote, sizeof(remote)) &&
                     jarvis_valid_mode(remote) && strcmp(remote, s_input_mode)) {
                     muse_jarvis_set_mode(remote);
@@ -261,10 +229,11 @@ static void jarvis_mode_sync_task(void *arg)
                 }
             }
         } else {
-            snprintf(url, sizeof(url), "http://%s:%d/mode?simple=1", host, JARVIS_DEFAULT_PORT);
-            if (jarvis_mode_request(url, false, body, sizeof(body), NULL) &&
+            if (muse_gateway_url("/mode?simple=1", url, sizeof(url)) &&
+                jarvis_mode_request(url, false, body, sizeof(body), NULL) &&
                 jarvis_parse_mode(body, remote, sizeof(remote)) &&
                 jarvis_valid_mode(remote) && strcmp(remote, s_input_mode)) {
+                muse_gateway_mark_healthy();
                 ESP_LOGI(TAG, "Mode synced from dashboard: %s", remote);
                 muse_jarvis_set_mode(remote);
                 muse_ui_refresh_mode();
@@ -278,8 +247,8 @@ static void jarvis_mode_sync_task(void *arg)
 void muse_jarvis_mode_sync_start(void)
 {
     if (s_mode_task) return;
-    if (xTaskCreate(jarvis_mode_sync_task, "jarvis_mode", 5120, NULL, 3,
-                    &s_mode_task) != pdPASS) {
+    if (xTaskCreatePinnedToCoreWithCaps(jarvis_mode_sync_task, "jarvis_mode", 5120, NULL, 3,
+                                        &s_mode_task, 0, MUSE_BIG_CAPS) != pdPASS) {
         ESP_LOGW(TAG, "mode sync task create failed");
         s_mode_task = NULL;
     }
@@ -299,20 +268,22 @@ static void jarvis_worker(void *arg) {
         s_play_samples = 0;
         s_play_read_idx = 0;
 
-        char host[64];
-        muse_settings_hatch_host(host);
-        if (!host[0] || !strcmp(host, "hatch.metaaivm.com")) {
-            strlcpy(host, JARVIS_DEFAULT_HOST, sizeof(host));
-        }
-
         /* Read once here: the next turn may already be a short one. */
         bool note = s_note_turn;
         s_note_turn = false;
 
-        char url[176];
-        snprintf(url, sizeof(url), "http://%s:%d/chat?mode=%s&sec=%.2f%s",
-                 host, JARVIS_DEFAULT_PORT, s_input_mode, (float)s_mic_samples / MIC_SAMPLE_RATE,
+        char path[96];
+        snprintf(path, sizeof(path), "/chat?mode=%s&sec=%.2f%s",
+                 s_input_mode, (float)s_mic_samples / MIC_SAMPLE_RATE,
                  note ? "&note=1" : "");
+        char url[MUSE_GATEWAY_URL_MAX];
+        if (!muse_gateway_url(path, url, sizeof(url))) {
+            ESP_LOGW(TAG, "Gateway host not configured; aborting /chat");
+            post_event(MUSE_HATCH_EV_ERROR, "未配置网关地址");
+            s_turn_active = false;
+            s_play_done = true;
+            continue;
+        }
         ESP_LOGI(TAG, "Sending %u audio samples (mode=%s%s) to Aistone at %s", (unsigned)s_mic_samples,
                  s_input_mode, note ? ", note" : "", url);
 
@@ -488,7 +459,8 @@ void muse_hatch_start(void) {
     }
 
     if (!s_worker_task) {
-        xTaskCreatePinnedToCore(jarvis_worker, "jarvis_worker", 8192, NULL, 5, &s_worker_task, 1);
+        xTaskCreatePinnedToCoreWithCaps(jarvis_worker, "jarvis_worker", 8192, NULL, 5,
+                                        &s_worker_task, 0, MUSE_BIG_CAPS);
     }
 
     muse_hatch_report(MUSE_HATCH_REACHABLE, "Aistone Ready");

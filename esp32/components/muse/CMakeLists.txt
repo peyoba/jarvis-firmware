@@ -44,6 +44,7 @@ if(CONFIG_MUSE_ENABLED)
         "muse_font_cjk_16.c"
         "muse_font_zh_extra.c"
         "muse_link.c"
+        "muse_gateway.c"
         "muse_ble.c")
     if(CONFIG_MUSE_RECORDER)
         list(APPEND srcs "muse_recorder.c" "muse_recorder_store.c" "muse_recorder_ui.c")

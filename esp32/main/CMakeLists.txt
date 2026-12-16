@@ -26,9 +26,6 @@ set(GADGET_SRCS
     "bug_report.c"
     "ota.c"
     "image_fetch.c"
-    "screen_push.c"
-    "idle_status.c"
-    "ota_poll.c"
     "../avatar/happy_anim.c"
     "pixel_font.c"
     "button.c"
@@ -81,7 +78,12 @@ else()
 endif()
 
 if(CONFIG_MUSE_ENABLED)
-    list(APPEND GADGET_SRCS "muse_glue.c")
+    list(APPEND GADGET_SRCS
+        "muse_glue.c"
+        "screen_push.c"
+        "idle_status.c"
+        "ota_poll.c"
+    )
 endif()
 
 if(CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 OR CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING)

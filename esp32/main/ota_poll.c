@@ -29,7 +29,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#include "muse_settings.h"
+#include "muse_gateway.h"
+#include "muse_mem.h"
 #include "muse_state.h"
 #include "ota.h"
 
@@ -38,38 +39,15 @@ static const char *TAG = "link.ota.poll";
 #define FIRST_DELAY_MS 20000                  /* 开机先让语音链路起稳 */
 #define CHECK_INTERVAL_MS (6 * 60 * 60 * 1000) /* 平时 6 小时问一次 */
 #define RETRY_MS (10 * 60 * 1000)             /* 下载失败 10 分钟后再试 */
+#define BOOT_RETRY_MS 30000                   /* 开机网络未就绪时 30 秒后复查 */
 #define MAX_ATTEMPTS 3                        /* 同一个 boot 最多试 3 次，别死循环下大包 */
 #define HTTP_TIMEOUT_MS 8000
-#define GATEWAY_PORT 18888
-#define FALLBACK_HOST "192.168.0.102"
-#define URL_CAP 192
+#define URL_CAP MUSE_GATEWAY_URL_MAX
 #define BODY_CAP 384
 #define VERSION_CAP 40
 
-typedef struct {
-    char *buf;
-    int cap;
-    int len;
-} sink_t;
-
 static int s_attempts;
-
-static esp_err_t on_http_event(esp_http_client_event_t *ev)
-{
-    if (ev->event_id != HTTP_EVENT_ON_DATA || !ev->data || ev->data_len <= 0) {
-        return ESP_OK;
-    }
-    sink_t *s = (sink_t *)ev->user_data;
-    if (!s) return ESP_OK;
-    int room = s->cap - 1 - s->len;
-    int n = ev->data_len < room ? ev->data_len : room;
-    if (n > 0) {
-        memcpy(s->buf + s->len, ev->data, (size_t)n);
-        s->len += n;
-        s->buf[s->len] = 0;
-    }
-    return ESP_OK;
-}
+static bool s_first_checked;
 
 static void on_ota_event(const ota_event_t *ev, void *user)
 {
@@ -82,12 +60,14 @@ static void on_ota_event(const ota_event_t *ev, void *user)
              ev->new_version ? ev->new_version : "?");
 }
 
-/* “1.2.10” 比 “1.2.9” 新：按点分段数字比，不认预发布后缀。 */
+/* “1.2.10” 比 “1.2.9” 新：按点分段数字比，自动跳过前导 v/V。 */
 static bool version_newer(const char *cand, const char *cur)
 {
     if (!cand || !cand[0]) return false;
     const char *a = cand;
     const char *b = cur ? cur : "";
+    if (*a == 'v' || *a == 'V') a++;
+    if (*b == 'v' || *b == 'V') b++;
     for (int i = 0; i < 3; i++) {
         char *ea = NULL;
         char *eb = NULL;
@@ -103,37 +83,19 @@ static bool version_newer(const char *cand, const char *cur)
 }
 
 /* 问一次网关；真的把 URL 交给 ota_start 时返回 true。 */
-static bool check_once(void)
+static bool check_once(bool *reached_gw)
 {
-    char host[MUSE_HOST_MAX + 1];
-    muse_settings_hatch_host(host);
-    if (!host[0] || !strcmp(host, "hatch.metaaivm.com")) {
-        strlcpy(host, FALLBACK_HOST, sizeof(host));
-    }
-
-    char url[URL_CAP];
-    snprintf(url, sizeof(url), "http://%s:%d/firmware/latest", host, GATEWAY_PORT);
+    if (reached_gw) *reached_gw = false;
 
     char body[BODY_CAP];
-    body[0] = 0;
-    sink_t sink = { .buf = body, .cap = sizeof(body), .len = 0 };
-
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .timeout_ms = HTTP_TIMEOUT_MS,
-        .event_handler = on_http_event,
-        .user_data = &sink,
-    };
-    esp_http_client_handle_t http = esp_http_client_init(&cfg);
-    if (!http) return false;
-
-    esp_err_t err = esp_http_client_perform(http);
-    int status = esp_http_client_get_status_code(http);
-    esp_http_client_cleanup(http);
-    if (err != ESP_OK || status != 200) {
-        ESP_LOGI(TAG, "网关没有固件清单: %s (HTTP %d)", esp_err_to_name(err), status);
+    muse_gateway_resp_t resp = muse_gateway_http_get("/firmware/latest", HTTP_TIMEOUT_MS,
+                                                     body, sizeof(body));
+    if (resp.err != ESP_OK || resp.status != 200 || resp.truncated) {
+        ESP_LOGI(TAG, "网关没有固件清单: %s (HTTP %d, trunc=%d)",
+                 esp_err_to_name(resp.err), resp.status, (int)resp.truncated);
         return false;
     }
+    if (reached_gw) *reached_gw = true;
 
     cJSON *root = cJSON_Parse(body);
     if (!root) {
@@ -163,7 +125,10 @@ static bool check_once(void)
     }
 
     char full[URL_CAP];
-    snprintf(full, sizeof(full), "http://%s:%d%s", host, GATEWAY_PORT, bin_url);
+    if (!muse_gateway_url(bin_url, full, sizeof(full))) {
+        ESP_LOGW(TAG, "固件 URL 过长或未配置主机: %s", bin_url);
+        return false;
+    }
     ESP_LOGI(TAG, "发现新固件 %s（正在跑 %s），开始下载 %s", version, running, full);
     ota_start(full, false, on_ota_event, NULL);
     return true;
@@ -180,14 +145,16 @@ static void ota_poll_task(void *arg)
     vTaskDelay(pdMS_TO_TICKS(FIRST_DELAY_MS));
     for (;;) {
         bool handed_over = false;
-        if (!muse_state_asleep()) {
-            handed_over = check_once();
-            if (handed_over && ++s_attempts >= MAX_ATTEMPTS) {
-                s_attempts = 0;
-            }
+        bool reached_gw = false;
+        if (!muse_state_asleep() && s_attempts < MAX_ATTEMPTS) {
+            handed_over = check_once(&reached_gw);
+            if (reached_gw) s_first_checked = true;
+            if (handed_over) ++s_attempts;
         }
         uint32_t wait_ms = CHECK_INTERVAL_MS;
-        if (handed_over && s_attempts > 0) {
+        if (!s_first_checked && !muse_state_asleep()) {
+            wait_ms = BOOT_RETRY_MS;
+        } else if (handed_over && s_attempts < MAX_ATTEMPTS) {
             wait_ms = RETRY_MS;   /* 装成功了会重启，等不到这里；等到了就是没装成 */
         }
         vTaskDelay(pdMS_TO_TICKS(wait_ms));
@@ -199,7 +166,8 @@ void ota_poll_start(void)
     static bool started = false;
     if (started) return;
     started = true;
-    BaseType_t ok = xTaskCreate(ota_poll_task, "ota_poll", 5120, NULL, 2, NULL);
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        ota_poll_task, "ota_poll", 5120, NULL, 2, NULL, 0, MUSE_BIG_CAPS);
     if (ok != pdPASS) {
         started = false;
         ESP_LOGW(TAG, "任务创建失败");

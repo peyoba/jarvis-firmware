@@ -31,6 +31,7 @@
 #include "freertos/task.h"
 #include "sdmmc_cmd.h"
 
+#include "muse_gateway.h"
 #include "muse_mem.h"
 #include "muse_settings.h"
 #include "muse_state.h"
@@ -686,26 +687,22 @@ static int request_http(const muse_rec_meta_t *m, const char *query, FILE *file,
 {
     *out = NULL;
     if (!muse_wifi_connected()) return -ENETDOWN;
-    char host[MUSE_HOST_MAX + 1]; muse_settings_hatch_host(host);
-    if (!host[0] || !strcmp(host, "hatch.metaaivm.com")) return -EINVAL;
-    char base[96];
-    if (!strncmp(host, "http://", 7) || !strncmp(host, "https://", 8)) strlcpy(base, host, sizeof(base));
-    else snprintf(base, sizeof(base), strchr(host, ':') ? "http://%s" : "http://%s:18888", host);
-    char url[256]; snprintf(url, sizeof(url), "%s/record?session=%s&compact=1%s%s", base, m->session, query ? "&" : "", query ? query : "");
+    char path[192];
+    snprintf(path, sizeof(path), "/record?session=%s&compact=1%s%s",
+             m->session, query ? "&" : "", query ? query : "");
+    char url[MUSE_GATEWAY_URL_MAX];
+    if (!muse_gateway_url(path, url, sizeof(url))) return -EINVAL;
     esp_http_client_config_t cfg = {
         .url = url, .method = query ? HTTP_METHOD_POST : HTTP_METHOD_GET,
         .timeout_ms = 15000, .buffer_size = 4096, .buffer_size_tx = 4096,
     };
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) return -ENOMEM;
-    char *token = heap_caps_malloc(MUSE_TOKEN_MAX + 1, MUSE_BIG_CAPS);
     char *response = heap_caps_malloc(RESPONSE_BYTES, MUSE_BIG_CAPS);
     uint8_t *block = heap_caps_malloc(4096, MUSE_BIG_CAPS);
     int result = -ENOMEM;
-    if (!token || !response || !block) goto done;
-    muse_settings_hatch_token(token);
-    if (token[0]) esp_http_client_set_header(client, "X-Jarvis-Token", token);
-    memset(token, 0, MUSE_TOKEN_MAX + 1);
+    if (!response || !block) goto done;
+    if (muse_gateway_set_auth(client) != ESP_OK) goto done;
     esp_http_client_set_header(client, "Content-Type", body ? "application/json" : "audio/pcm; rate=16000; channels=1; format=s16le");
     if (body) bytes = strlen(body);
     if (esp_http_client_open(client, bytes) != ESP_OK) { result = -EIO; goto done; }
@@ -742,7 +739,7 @@ static int request_http(const muse_rec_meta_t *m, const char *query, FILE *file,
     if (!*out && result >= 200 && result < 300) result = -EBADMSG;
 done:
     esp_http_client_close(client); esp_http_client_cleanup(client);
-    free(token); free(response); free(block);
+    free(response); free(block);
     return result;
 }
 

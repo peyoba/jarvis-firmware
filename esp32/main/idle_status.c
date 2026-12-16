@@ -15,8 +15,9 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_gateway.h"
 #include "muse_idle_policy.h"
-#include "muse_settings.h"
+#include "muse_mem.h"
 #include "muse_state.h"
 #include "muse_ui.h"
 
@@ -27,43 +28,7 @@ static const char *TAG = "link.idle";
 #define ROTATE_TICKS (POLL_MS / ROTATE_MS)
 #define FIRST_DELAY_MS 6000
 #define HTTP_TIMEOUT_MS 5000
-#define GATEWAY_PORT 18888
-#define FALLBACK_HOST "192.168.0.102"
-#define URL_CAP 192
 #define BODY_CAP 1024  /* Includes the optional wide-screen weather credit. */
-
-typedef struct {
-    char *buf;
-    int cap;
-    int len;
-    bool truncated;
-} sink_t;
-
-static esp_err_t on_http_event(esp_http_client_event_t *ev)
-{
-    if (ev->event_id != HTTP_EVENT_ON_DATA || !ev->data || ev->data_len <= 0) {
-        return ESP_OK;
-    }
-    sink_t *s = (sink_t *)ev->user_data;
-    if (!s) return ESP_OK;
-    int room = s->cap - 1 - s->len;
-    int n = ev->data_len < room ? ev->data_len : room;
-    if (n != ev->data_len) s->truncated = true;
-    if (n > 0) {
-        memcpy(s->buf + s->len, ev->data, (size_t)n);
-        s->len += n;
-        s->buf[s->len] = 0;
-    }
-    return ESP_OK;
-}
-
-static void resolve_host(char *out, size_t cap)
-{
-    muse_settings_hatch_host(out);
-    if (!out[0] || !strcmp(out, "hatch.metaaivm.com")) {
-        strlcpy(out, FALLBACK_HOST, cap);
-    }
-}
 
 /* 网关待机页要显示的几项；断网时保留上一次的值。 */
 typedef idle_status_info_t info_t;
@@ -80,36 +45,18 @@ static void copy_str(cJSON *obj, const char *key, char *out, size_t cap)
 
 static bool poll_status(void)
 {
-    char host[MUSE_HOST_MAX + 1];
-    resolve_host(host, sizeof(host));
-
-    char url[URL_CAP];
     bool weather_detail = muse_board && !muse_board->round
         && muse_dashboard_weather_detail(muse_board->width, muse_board->height);
-    snprintf(url, sizeof(url), "http://%s:%d/idle%s", host, GATEWAY_PORT,
-             weather_detail ? "?weather=2" : "");
+    const char *path = weather_detail ? "/idle?weather=2" : "/idle";
 
     char body[BODY_CAP];
-    body[0] = 0;
-    sink_t sink = { .buf = body, .cap = sizeof(body), .len = 0 };
-
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .timeout_ms = HTTP_TIMEOUT_MS,
-        .event_handler = on_http_event,
-        .user_data = &sink,
-    };
-    esp_http_client_handle_t http = esp_http_client_init(&cfg);
-    if (!http) return false;
-
-    ESP_LOGD(TAG, "问网关: %s", url);
-    esp_err_t err = esp_http_client_perform(http);
-    int status = esp_http_client_get_status_code(http);
-    ESP_LOGD(TAG, "perform 返回: %s, HTTP %d, %d 字节", esp_err_to_name(err), status, sink.len);
-    esp_http_client_cleanup(http);
+    muse_gateway_resp_t resp = muse_gateway_http_get(path, HTTP_TIMEOUT_MS, body, sizeof(body));
+    esp_err_t err = resp.err;
+    int status = resp.status;
+    ESP_LOGD(TAG, "perform 返回: %s, HTTP %d, %d 字节", esp_err_to_name(err), status, resp.len);
 
     cJSON *root = NULL;
-    if (err == ESP_OK && status == 200 && !sink.truncated) {
+    if (err == ESP_OK && status == 200 && !resp.truncated) {
         root = cJSON_Parse(body);
     }
     if (!root) {
@@ -117,7 +64,7 @@ static bool poll_status(void)
             /* 从在线掉下来：响一声降调，别让板上静悄悄。 */
             ESP_LOGW(TAG, "网关没应答: %s (HTTP %d)", esp_err_to_name(err), status);
             s_info.online = false;
-            if (!muse_state_asleep()) {
+            if (!muse_state_asleep() && muse_state_mode(NULL) == MUSE_MODE_IDLE) {
                 muse_audio_chirp(0);
             }
         } else {
@@ -158,7 +105,7 @@ static bool poll_status(void)
 
     if (!was_online) {
         ESP_LOGI(TAG, "网关接上了: %s %s", s_info.clock, s_info.weather);
-        if (!muse_state_asleep()) {
+        if (!muse_state_asleep() && muse_state_mode(NULL) == MUSE_MODE_IDLE) {
             muse_audio_chirp(1);
         }
     }
@@ -211,7 +158,8 @@ void idle_status_start(void)
     static bool started = false;
     if (started) return;
     started = true;
-    BaseType_t ok = xTaskCreate(idle_status_task, "idle_status", 6144, NULL, 2, NULL);
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        idle_status_task, "idle_status", 6144, NULL, 2, NULL, 0, MUSE_BIG_CAPS);
     if (ok != pdPASS) {
         started = false;
         ESP_LOGW(TAG, "任务创建失败");

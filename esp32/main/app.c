@@ -74,6 +74,9 @@
 #endif
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
+#if CONFIG_MUSE_ENABLED
+#include "muse_gateway.h"
+#endif
 // Muse joins Wi-Fi from its own settings, before or without pairing.
 #define WIFI_WITHOUT_PAIRING 1
 #else
@@ -2407,9 +2410,14 @@ static void ota_verify_task(void *arg) {
     (void)arg;
     int64_t deadline = esp_timer_get_time() + OTA_VERIFY_TIMEOUT_US;
     while (esp_timer_get_time() < deadline) {
-        if (noise_ctrl_is_connected()) {
+        bool healthy = noise_ctrl_is_connected();
+#if CONFIG_MUSE_ENABLED
+        healthy = healthy || muse_gateway_is_healthy();
+#endif
+        if (healthy) {
             if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
-                ESP_LOGI(TAG, "OTA image validated (control WS up)");
+                ESP_LOGI(TAG, "OTA image validated (%s)",
+                         noise_ctrl_is_connected() ? "control WS up" : "local gateway up");
             } else {
                 ESP_LOGE(TAG, "esp_ota_mark_app_valid_cancel_rollback failed");
             }
@@ -2617,7 +2625,6 @@ void app_run(void) {
 #endif
 #if CONFIG_HOMEHUB_VOICE
     voice_init();
-    screen_push_start();   /* 屏上图文推送：轮询网关 /screen */
 #endif
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS
     sensecap_sensors_init();
