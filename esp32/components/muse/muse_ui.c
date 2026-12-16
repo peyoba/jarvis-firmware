@@ -879,11 +879,15 @@ static void build_avatar_picker(lv_obj_t *face)
 static lv_obj_t *s_touch_ptt_btn = NULL;
 static lv_obj_t *s_touch_ptt_lbl = NULL;
 static bool s_touch_ptt_pressed = false;
+static int s_ptt_visual_state = -1;
 
 static void update_touch_ptt_visual(bool active)
 {
     if (!s_touch_ptt_btn || !s_touch_ptt_lbl) return;
-    if (muse_recorder_owns_audio()) {
+    int state = muse_recorder_owns_audio() ? 2 : (active ? 1 : 0);
+    if (state == s_ptt_visual_state) return;
+    s_ptt_visual_state = state;
+    if (state == 2) {
         lv_label_set_text(s_touch_ptt_lbl, "点一下 标记重点");
         lv_obj_set_style_bg_color(s_touch_ptt_btn, lv_color_hex(0x4a3010), 0);
         lv_obj_set_style_border_color(s_touch_ptt_btn, lv_color_hex(0xf2b84a), 0);
@@ -891,8 +895,8 @@ static void update_touch_ptt_visual(bool active)
         lv_obj_center(s_touch_ptt_lbl);
         return;
     }
-    if (active) {
-        lv_label_set_text(s_touch_ptt_lbl, "● 短录音 松手发送");
+    if (state == 1) {
+        lv_label_set_text(s_touch_ptt_lbl, "• 短录音 松手发送");
         lv_obj_set_style_bg_color(s_touch_ptt_btn, lv_color_hex(0x3a141c), 0);
         lv_obj_set_style_border_color(s_touch_ptt_btn, lv_color_hex(0xff3b30), 0);
         lv_obj_set_style_text_color(s_touch_ptt_lbl, lv_color_hex(0xff6b6b), 0);
@@ -1546,25 +1550,34 @@ static void on_camera_hint_clicked(lv_event_t *e)
 static uint32_t s_last_tap_ms;
 static int s_idle_swipe = 0;   /* 待机页的上/下滑请求，被 idle_status 取走 */
 
+static bool obj_within(lv_obj_t *hit, lv_obj_t *root)
+{
+    for (int depth = 0; hit && root && depth < 4; ++depth) {
+        if (hit == root) return true;
+        hit = lv_obj_get_parent(hit);
+    }
+    return false;
+}
+
 static void on_any_press(lv_event_t *e)
 {
     (void)e;
     muse_state_poke();
 
     lv_obj_t *hit = lv_indev_get_active_obj();
-    if (muse_recorder_ui_hit(hit)) { s_last_tap_ms = 0; return; }
+    if (muse_recorder_ui_hit(hit) || muse_token_ui_visible() ||
+        obj_within(hit, s_vol_panel) || obj_within(hit, s_mode_panel) ||
+        obj_within(hit, s_speaker) || obj_within(hit, s_idle_source_btn) ||
+        obj_within(hit, s_touch_ptt_btn)) {
+        s_last_tap_ms = 0;
+        return;
+    }
 #ifdef MUSE_DANGO_SWITCH
-    lv_obj_t *parent = hit ? lv_obj_get_parent(hit) : NULL;
-    if (s_avatar_panel && (hit == s_avatar_panel || parent == s_avatar_panel ||
-                          (parent && lv_obj_get_parent(parent) == s_avatar_panel))) {
+    if (obj_within(hit, s_avatar_panel)) {
         s_last_tap_ms = 0;
         return;
     }
 #endif
-    if (hit && s_touch_ptt_btn && (hit == s_touch_ptt_btn || lv_obj_get_parent(hit) == s_touch_ptt_btn)) {
-        s_last_tap_ms = 0;
-        return;
-    }
 
     uint32_t now = lv_tick_get();
     if (s_last_tap_ms && (now - s_last_tap_ms) < DOUBLE_TAP_MS) {
@@ -1995,10 +2008,13 @@ static void update_chrome(float now)
         lv_obj_set_flag(s_mic_icon, LV_OBJ_FLAG_HIDDEN, !paired);
     }
 
+    static int s_shown_spk = -1;
     int vol = muse_settings_volume();
-    if (s_vol_lbl && vol != s_shown_vol) {
+    int spk = muse_settings_speaker_on() ? 1 : 0;
+    if (s_vol_lbl && (vol != s_shown_vol || spk != s_shown_spk)) {
         s_shown_vol = vol;
-        if (vol == 0 || !muse_settings_speaker_on()) {
+        s_shown_spk = spk;
+        if (vol == 0 || !spk) {
             lv_label_set_text(s_vol_lbl, MUSE_ZH("MUTE", "静音"));
             lv_obj_set_style_text_color(s_vol_lbl, lv_color_hex(0xff5c5c), 0);
         } else {

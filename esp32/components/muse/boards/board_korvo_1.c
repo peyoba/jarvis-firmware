@@ -366,7 +366,9 @@ static esp_err_t power_off(void)
         esp_codec_dev_close(s_mic);
     }
     gpio_set_level(PA_CTRL_GPIO, 0);
-    gpio_set_level(LCD_DISP_GPIO, 0);
+    if (LCD_DISP_GPIO != GPIO_NUM_NC) {
+        gpio_set_level(LCD_DISP_GPIO, 0);
+    }
     esp_deep_sleep_start();
     return ESP_FAIL;
 }
