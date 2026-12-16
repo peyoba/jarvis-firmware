@@ -34,17 +34,22 @@ if(CONFIG_MUSE_ENABLED)
         "muse_input.c"
         "muse_menu.c"
         "muse_voice.c"
+        "muse_wake.c"
         "muse_adpcm.c"
         "muse_settings.c"
         "muse_settings_ui.c"
         "muse_text.c"
         "muse_keypad.c"
         "muse_lv_mem.c"
+        "muse_font_cjk_16.c"
+        "muse_font_zh_extra.c"
         "muse_link.c"
         "muse_ble.c")
+    if(CONFIG_MUSE_RECORDER)
+        list(APPEND srcs "muse_recorder.c" "muse_recorder_store.c" "muse_recorder_ui.c")
+    endif()
     if(CONFIG_MUSE_HATCH)
-        list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp")
-        list(APPEND embed "test_reply.mp3")   # muse_hatch_mp3_selftest
+        list(APPEND srcs "muse_chat.c" "muse_chat_jarvis.c" "muse_token.c")
     else()
         list(APPEND srcs "muse_chat_link.c")   # text replies over Link's session
     endif()
@@ -53,9 +58,23 @@ if(CONFIG_MUSE_ENABLED)
     # avatar when avatar/muse_pixel.c exists here; this avatar/ is gitignored. The
     # default is in avatar/ at the top of the project.
     file(GLOB custom_avatar CONFIGURE_DEPENDS "${COMPONENT_DIR}/avatar/muse_pixel.c")
-    if(custom_avatar)
+    if(MUSE_DANGO_GIRL)
+        set(girl_avatar "avatar/dango-girl")
+        if(NOT EXISTS "${COMPONENT_DIR}/${girl_avatar}/muse_pixel.c" OR
+           NOT EXISTS "${COMPONENT_DIR}/${girl_avatar}/muse_avatar_rgb565.h")
+            message(FATAL_ERROR "Dango girl avatar missing. Run tools/muse/prepare_dango_girl.py first.")
+        endif()
+        message(STATUS "Custom avatar: components/muse/${girl_avatar}/muse_pixel.c")
+        list(APPEND srcs "${girl_avatar}/muse_pixel.c")
+    elseif(custom_avatar)
         message(STATUS "Custom avatar: components/muse/avatar/muse_pixel.c")
         list(APPEND srcs "avatar/muse_pixel.c")
+        if(CONFIG_MUSE_BOARD_KORVO_1 AND
+           EXISTS "${COMPONENT_DIR}/avatar/muse_avatar_rgb565.h" AND
+           EXISTS "${COMPONENT_DIR}/avatar/dango-girl/dango_girl_rgb565.h")
+            message(STATUS "Dango: boy and girl avatars switchable on touch screen")
+            set(dango_switch ON)
+        endif()
     else()
         list(APPEND srcs "../../avatar/muse_pixel.c")
     endif()
@@ -83,6 +102,8 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND srcs "boards/board_m5stack_stopwatch.c" "boards/muse_lcd_bands.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_CORES3)
         list(APPEND srcs "boards/board_m5stack_cores3.c")
+    elseif(CONFIG_MUSE_BOARD_KORVO_1)
+        list(APPEND srcs "boards/board_korvo_1.c")
     endif()
 elseif(CONFIG_HOMEHUB_VOICE)
     # The Voice PE board uses just the Hatch voice session; the project's main/
@@ -96,7 +117,7 @@ set(muse_priv_requires
     bt esp-tls mbedtls esp_app_format esp_http_client
     noise_core minimp3
     esp_lcd esp_adc esp_driver_i2s esp_driver_ledc esp_driver_spi esp_driver_uart esp_wifi
-    esp_driver_pcnt)
+    esp_driver_pcnt fatfs sdmmc esp_driver_sdmmc espressif__cjson)
 list(APPEND muse_priv_requires camera)
 
 idf_component_register(
@@ -107,6 +128,15 @@ idf_component_register(
     REQUIRES esp_driver_gpio esp_driver_i2c
     PRIV_REQUIRES ${muse_priv_requires}
 )
+
+# A reference-derived bitmap has detail within the default 64-cell grid.
+# Its UI must redraw the whole image instead of sampling one pixel per cell.
+if(girl_avatar OR (custom_avatar AND EXISTS "${COMPONENT_DIR}/avatar/muse_avatar_rgb565.h"))
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MUSE_AVATAR_BITMAP=1)
+endif()
+if(dango_switch)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MUSE_DANGO_SWITCH=1)
+endif()
 
 if(CONFIG_MUSE_ENABLED)
     # LVGL spins forever on a failed assert unless LV_ASSERT_HANDLER is set,

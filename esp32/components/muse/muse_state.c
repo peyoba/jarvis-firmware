@@ -107,6 +107,26 @@ float muse_state_progress(void)
     return s_progress;
 }
 
+static void utf8_clean_tail(char *s)
+{
+    if (!s || !s[0]) return;
+    size_t len = strlen(s);
+    size_t i = len;
+    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) {
+        i--;
+    }
+    if (i > 0 && ((unsigned char)s[i - 1] & 0x80)) {
+        unsigned char lead = (unsigned char)s[i - 1];
+        size_t expected = 1;
+        if ((lead & 0xE0) == 0xC0) expected = 2;
+        else if ((lead & 0xF0) == 0xE0) expected = 3;
+        else if ((lead & 0xF8) == 0xF0) expected = 4;
+        if (len - (i - 1) < expected) {
+            s[i - 1] = '\0';
+        }
+    }
+}
+
 void muse_state_set_caption(const char *fmt, ...)
 {
     static char buf[sizeof(s_caption)];   /* too big for some callers' stacks */
@@ -116,6 +136,7 @@ void muse_state_set_caption(const char *fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     muse_text_to_ascii(buf, sizeof(buf));   /* replies have curly quotes and dashes */
+    utf8_clean_tail(buf);
 
     portENTER_CRITICAL(&s_lock);
     if (strcmp(buf, s_caption) != 0) {

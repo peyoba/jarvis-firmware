@@ -1,0 +1,5 @@
+# Copy to sdkconfig.muse-korvo-1.local and fill in values on this machine only.
+# tools/muse/board.sh loads .local after the public board overlay.
+# Do not commit the filled-in file. Escape quotes/backslashes as needed by Kconfig.
+CONFIG_HOMEHUB_WIFI_SSID=""
+CONFIG_HOMEHUB_WIFI_PASSWORD=""

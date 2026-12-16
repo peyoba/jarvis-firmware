@@ -58,6 +58,11 @@ static SemaphoreHandle_t s_lock;
 static nvs_handle_t s_nvs;
 static muse_setting_cb_t s_listener;
 
+#ifdef MUSE_DANGO_SWITCH
+#define AVATAR_KEY "avatar_girl"
+static bool s_avatar_girl;
+#endif
+
 #define LOCKED(body) do { xSemaphoreTake(s_lock, portMAX_DELAY); body; xSemaphoreGive(s_lock); } while (0)
 
 static int clampi(int v, int lo, int hi)
@@ -127,6 +132,10 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "ble_on", &b) == ESP_OK) {
         s.ble_on = b;
     }
+#ifdef MUSE_DANGO_SWITCH
+    s_avatar_girl = nvs_get_u8(s_nvs, AVATAR_KEY, &b) == ESP_OK && b == 1;
+    ESP_LOGI(TAG, "Dango avatar loaded: %s", s_avatar_girl ? "girl" : "boy");
+#endif
     load_str("ssid", s.ssid, sizeof(s.ssid));
     load_str("pass", s.pass, sizeof(s.pass));
     load_str("host", s.host, sizeof(s.host));
@@ -154,6 +163,28 @@ int muse_settings_brightness(void) { return s.brightness; }
 int muse_settings_sleep_s(void) { return s.sleep_s; }
 bool muse_settings_wifi_on(void) { return s.wifi_on; }
 bool muse_settings_ble_on(void) { return s.ble_on; }
+
+#ifdef MUSE_DANGO_SWITCH
+bool muse_settings_avatar_girl(void) { return s_avatar_girl; }
+
+esp_err_t muse_settings_set_avatar_girl(bool girl)
+{
+    if (girl == s_avatar_girl) {
+        return ESP_OK;
+    }
+    esp_err_t err = nvs_set_u8(s_nvs, AVATAR_KEY, girl);
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err == ESP_OK) {
+        s_avatar_girl = girl;
+        ESP_LOGI(TAG, "Dango avatar saved: %s", girl ? "girl" : "boy");
+    } else {
+        ESP_LOGW(TAG, "Could not save Dango avatar: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+#endif
 
 /* Home Link owns the saved networks (this is the first); the local copy is only a fallback. */
 void muse_settings_wifi(char ssid[MUSE_SSID_MAX + 1], char pass[MUSE_PASS_MAX + 1])

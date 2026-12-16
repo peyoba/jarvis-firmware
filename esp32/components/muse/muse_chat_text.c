@@ -113,18 +113,25 @@ static bool next_line(const char **text, int cols, const char **start, size_t *l
         size_t bytes;
         char shown[4];
         int w = muse_text_ascii(end, &bytes, shown);
-        w = w < 0 ? 1 : w;
+        bool is_cjk = ((unsigned char)*end >= 0x80);
+        if (is_cjk) {
+            w = 2; // CJK glyphs are fullwidth
+        } else {
+            w = w < 0 ? 1 : w;
+        }
         if (n + w > cols && n) {
             break;
         }
         if (*end == ' ') {
             brk = end;
+        } else if (is_cjk) {
+            brk = end + bytes; // CJK can break after any character
         }
         n += w;
         end += bytes;
     }
-    if (*end && *end != ' ' && *end != '\n' && brk) {
-        end = brk;   /* don't split a word */
+    if (*end && *end != ' ' && *end != '\n' && brk && brk > p) {
+        end = brk;   /* don't split an English word */
     }
     *start = p;
     *len = end - p;

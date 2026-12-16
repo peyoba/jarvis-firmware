@@ -60,6 +60,12 @@ int muse_settings_sleep_s(void);        /* 0 = never */
 bool muse_settings_wifi_on(void);
 bool muse_settings_ble_on(void);
 
+#ifdef MUSE_DANGO_SWITCH
+bool muse_settings_avatar_girl(void);
+/* Preserve the current choice if saving fails. */
+esp_err_t muse_settings_set_avatar_girl(bool girl);
+#endif
+
 void muse_settings_wifi(char ssid[MUSE_SSID_MAX + 1], char pass[MUSE_PASS_MAX + 1]);
 void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]);
 void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]);

@@ -53,6 +53,7 @@
 #include "vm_connect.h"
 #include "noise_control.h"
 #include "image_fetch.h"
+#include "screen_push.h"
 #include "noise_tunnel.h"
 #include "led_status.h"
 #include "button.h"
@@ -2616,16 +2617,25 @@ void app_run(void) {
 #endif
 #if CONFIG_HOMEHUB_VOICE
     voice_init();
+    screen_push_start();   /* 屏上图文推送：轮询网关 /screen */
 #endif
 #if CONFIG_HOMEHUB_SENSECAP_SENSORS
     sensecap_sensors_init();
 #endif
 
     if (!setup_complete) {
+#if CONFIG_HOMEHUB_BLE_AUTO_ADVERTISE
         // Unpaired devices advertise automatically — no button press is needed
         // to become discoverable. Pairing enforces the configured confirmation policy.
         open_setup_window("boot: unpaired");
         ESP_LOGI(TAG, "BLE advertising; press the button to confirm pairing");
+#else
+        // Local-gateway boards keep the radio and the BT controller off: they
+        // need the internal RAM for I2S and the wake word. A short press still
+        // opens the setup window, which starts BLE when it is actually needed.
+        ui_set_ble("off");
+        ESP_LOGI(TAG, "BLE auto-advertise off; press the button to pair");
+#endif
         vTaskDelay(pdMS_TO_TICKS(500));
         if (!schedule_scan_refresh(false, NULL)) {
             ESP_LOGW(TAG, "background boot scan unavailable");

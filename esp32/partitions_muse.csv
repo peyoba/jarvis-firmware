@@ -25,3 +25,6 @@ ota_0,     app,  ota_0,   0x20000,  4M,
 ota_1,     app,  ota_1,   0x420000, 4M,
 prod_data, data, 0x40,    0x820000, 0x1000,
 prod_bak,  data, 0x41,    0x821000, 0x1000,
+# 唤醒词模型（M6b）：esp-sr 把 srmodels.bin 烧到这里，名字必须叫 model。
+# 只有 Korvo-1 用；别的板子没有这份配置就不建这个分区。
+model,     data, 0x42,    0x822000, 4M,

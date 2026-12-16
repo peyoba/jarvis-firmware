@@ -32,12 +32,17 @@
 #include "muse_input.h"
 #include "muse_keypad.h"
 #include "muse_link.h"
+#include "muse_locale.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_text.h"
 #include "muse_ui.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
+
+#if MUSE_SCREEN_ZH
+LV_FONT_DECLARE(muse_font_cjk_16);
+#endif
 
 /* Keep content in a column that stays inside a round panel (and fits a 368 px one). */
 #define LIST_W 330
@@ -99,7 +104,10 @@ static lv_obj_t *s_spk_sw, *s_vol_val, *s_vol_sl, *s_gain_val, *s_gain_sl, *s_br
 
 /* Sleep page. */
 static const int SLEEP_CHOICES[] = { 0, 30, 60, 120, 300, 600 };
-static const char *const SLEEP_NAMES[] = { "Never", "30 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes" };
+static const char *const SLEEP_NAMES[] = {
+    MUSE_ZH("Never", "从不"), MUSE_ZH("30 seconds", "30 秒"), MUSE_ZH("1 minute", "1 分钟"),
+    MUSE_ZH("2 minutes", "2 分钟"), MUSE_ZH("5 minutes", "5 分钟"), MUSE_ZH("10 minutes", "10 分钟"),
+};
 #define SLEEP_COUNT (int)(sizeof(SLEEP_CHOICES) / sizeof(SLEEP_CHOICES[0]))
 static lv_obj_t *s_sleep_checks[SLEEP_COUNT];
 
@@ -117,26 +125,26 @@ static lv_obj_t *s_text_back;
 
 /* ---------- building blocks ---------- */
 
-/* Network and phone names can have characters the fonts lack (muse_text.h). */
-#define SHOWN_MAX 96
-
-static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text)
-{
-    char shown[SHOWN_MAX];
-    lv_obj_t *l = lv_label_create(parent);
-    lv_obj_set_style_text_font(l, font, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
-    lv_label_set_text(l, muse_text_showable(text, shown, sizeof(shown)));
-    return l;
-}
-
 static void set_text(lv_obj_t *l, const char *text)
 {
-    char shown[SHOWN_MAX];
+#if !MUSE_SCREEN_ZH
+    /* The Latin fonts can't display every character in a network or phone name. */
+    char shown[96];
     text = muse_text_showable(text, shown, sizeof(shown));
+#endif
     if (strcmp(lv_label_get_text(l), text) != 0) {
         lv_label_set_text(l, text);
     }
+}
+
+static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text)
+{
+    font = MUSE_ZH_FONT(font);
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    set_text(l, text);
+    return l;
 }
 
 static lv_obj_t *note(lv_obj_t *list, const char *text)
@@ -203,7 +211,7 @@ static lv_obj_t *page(lv_obj_t *tile, const char *title, bool back, lv_obj_t **l
     catch_swipes(p);
 
     lv_obj_t *t = label(p, compact ? &lv_font_montserrat_16 : &lv_font_unscii_16, COLOR_ACCENT, title);
-    lv_obj_set_style_text_letter_space(t, compact ? 0 : 2, 0);
+    lv_obj_set_style_text_letter_space(t, compact || MUSE_SCREEN_ZH ? 0 : 2, 0);
     lv_obj_align(t, LV_ALIGN_TOP_MID, 0, compact ? (back ? 12 : 8) : 44);
 
     if (back) {
@@ -457,7 +465,7 @@ static void on_text_show(lv_event_t *e)
     (void)e;
     bool pw = !lv_textarea_get_password_mode(s_text_ta);
     lv_textarea_set_password_mode(s_text_ta, pw);
-    lv_label_set_text(lv_obj_get_child(s_text_show, 0), pw ? "Show" : "Hide");
+    set_text(lv_obj_get_child(s_text_show, 0), pw ? MUSE_ZH("Show", "显示") : MUSE_ZH("Hide", "隐藏"));
 }
 
 /* Beside the keyboard's field, a button to show a password. */
@@ -467,7 +475,7 @@ static void fit_show_button(bool password)
     lv_obj_set_width(s_text_ta, password ? w - show_w - gap : w);
     lv_obj_align(s_text_ta, LV_ALIGN_TOP_MID, password ? -(show_w + gap) / 2 : 0, text_y(76));
     lv_obj_align(s_text_show, LV_ALIGN_TOP_MID, (w - show_w) / 2, text_y(76));
-    lv_label_set_text(lv_obj_get_child(s_text_show, 0), "Show");
+    set_text(lv_obj_get_child(s_text_show, 0), MUSE_ZH("Show", "显示"));
     if (password) {
         lv_obj_remove_flag(s_text_show, LV_OBJ_FLAG_HIDDEN);
     } else {
@@ -484,7 +492,7 @@ static void build_keyboard(void)
     lv_obj_set_style_bg_opa(s_text_show, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(s_text_show, lv_color_hex(COLOR_CARD), 0);
     lv_obj_add_event_cb(s_text_show, on_text_show, LV_EVENT_CLICKED, NULL);
-    lv_obj_center(label(s_text_show, &lv_font_montserrat_16, COLOR_TEXT, "Show"));
+    lv_obj_center(label(s_text_show, &lv_font_montserrat_16, COLOR_TEXT, MUSE_ZH("Show", "显示")));
 
     /* Inside the circle, or across the rest of the screen. */
     s_text_kb = lv_keyboard_create(s_text);
@@ -528,7 +536,7 @@ static void build_text_page(lv_obj_t *tile)
     lv_label_set_long_mode(s_text_title, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_align(s_text_title, LV_ALIGN_TOP_MID, 0, 40);
 
-    const lv_font_t *font = &lv_font_montserrat_20;
+    const lv_font_t *font = MUSE_ZH_FONT(&lv_font_montserrat_20);
     int h = text_px(48), border = 2;
     int pad = (h - 2 * border - lv_font_get_line_height(font)) / 2;
     s_text_ta = lv_textarea_create(s_text);
@@ -542,7 +550,7 @@ static void build_text_page(lv_obj_t *tile)
     lv_obj_set_style_border_color(s_text_ta, lv_color_hex(COLOR_ACCENT), 0);
     lv_obj_set_style_border_width(s_text_ta, border, 0);
     lv_obj_set_style_radius(s_text_ta, 14, 0);
-    lv_obj_set_style_text_font(s_text_ta, &lv_font_montserrat_16, LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_text_font(s_text_ta, MUSE_ZH_FONT(&lv_font_montserrat_16), LV_PART_TEXTAREA_PLACEHOLDER);
     lv_obj_set_style_text_color(s_text_ta, lv_color_hex(COLOR_DIM), LV_PART_TEXTAREA_PLACEHOLDER);
     lv_obj_add_state(s_text_ta, LV_STATE_FOCUSED);
     lv_obj_align(s_text_ta, LV_ALIGN_TOP_MID, 0, text_y(76));
@@ -631,7 +639,7 @@ static void on_wifi_ap(lv_event_t *e)
     const muse_wifi_ap_t *ap = &s_aps[(int)(intptr_t)lv_event_get_user_data(e)];
     strlcpy(s_join_ssid, ap->ssid, sizeof(s_join_ssid));
     if (ap->secure) {
-        open_text(ap->ssid, "", true, MUSE_PASS_MAX, "Password", on_wifi_pass, s_wifi);
+        open_text(ap->ssid, "", true, MUSE_PASS_MAX, MUSE_ZH("Password", "请输入密码"), on_wifi_pass, s_wifi);
     } else {
         muse_settings_set_wifi(s_join_ssid, "");
     }
@@ -643,13 +651,14 @@ static void on_other_ssid(const char *ssid)
         return;
     }
     strlcpy(s_join_ssid, ssid, sizeof(s_join_ssid));
-    open_text(ssid, "", true, MUSE_PASS_MAX, "Empty if it's open", on_wifi_pass, s_wifi);
+    open_text(ssid, "", true, MUSE_PASS_MAX, MUSE_ZH("Empty if it's open", "无需密码可留空"), on_wifi_pass, s_wifi);
 }
 
 static void on_wifi_other(lv_event_t *e)
 {
     (void)e;
-    open_text("Other network", "", false, MUSE_SSID_MAX, "Network name", on_other_ssid, s_wifi);
+    open_text(MUSE_ZH("Other network", "其他网络"), "", false, MUSE_SSID_MAX,
+              MUSE_ZH("Network name", "请输入网络名称"), on_other_ssid, s_wifi);
 }
 
 /* Two taps within a few seconds forget a saved network. */
@@ -692,7 +701,7 @@ static void rebuild_saved_list(void)
     s_shown_scan_gen = UINT32_MAX;   /* re-mark the saved ones in the scan list */
     lv_obj_clean(s_wifi_saved);
     if (n) {
-        note(s_wifi_saved, "Saved networks");
+        note(s_wifi_saved, MUSE_ZH("Saved networks", "已保存的网络"));
     }
     for (int i = 0; i < n; i++) {
         row(s_wifi_saved, LV_SYMBOL_WIFI, saved[i].ssid, &s_saved_vals[i], on_wifi_saved, (void *)(intptr_t)i);
@@ -708,13 +717,13 @@ static void tick_saved_list(const muse_wifi_status_t *w)
         const char *text = "";
         uint32_t color = COLOR_DIM;
         if (i == s_forget_armed) {
-            text = "Tap to forget";
+            text = MUSE_ZH("Tap to forget", "再点一次忘记");
             color = COLOR_DANGER;
         } else if (w->state == MUSE_WIFI_CONNECTED && !strcmp(w->ssid, s_saved[i].ssid)) {
-            text = "Connected";
+            text = MUSE_ZH("Connected", "已连接");
             color = COLOR_OK;
         } else if (s_saved[i].hidden) {
-            text = "Hidden";
+            text = MUSE_ZH("Hidden", "隐藏网络");
         }
         set_text(s_saved_vals[i], text);
         lv_obj_set_style_text_color(s_saved_vals[i], lv_color_hex(color), 0);
@@ -737,12 +746,17 @@ static bool rebuild_scan_list(void)
         row(s_wifi_list, NULL, s_aps[i].ssid, &v, on_wifi_ap, (void *)(intptr_t)i);
         bool saved = is_saved(s_aps[i].ssid);
         saved_seen |= saved;
-        char buf[24];
-        snprintf(buf, sizeof(buf), "%s%d dBm", saved ? "saved  " : (s_aps[i].secure ? "" : "open  "), s_aps[i].rssi);
-        lv_label_set_text(v, buf);
+        char buf[48];
+        snprintf(buf, sizeof(buf), MUSE_ZH("%s%d dBm", "%s%d 分贝毫瓦"),
+                 saved ? MUSE_ZH("saved  ", "已保存  ") : (s_aps[i].secure ? "" : MUSE_ZH("open  ", "开放  ")),
+                 s_aps[i].rssi);
+#if MUSE_SCREEN_ZH
+        lv_obj_set_style_max_width(v, 168, 0);   /* keep the full status and signal unit */
+#endif
+        set_text(v, buf);
     }
     if (gen && !n) {
-        note(s_wifi_list, "No networks found");
+        note(s_wifi_list, MUSE_ZH("No networks found", "未找到网络"));
     }
     return fresh && saved_seen;
 }
@@ -750,27 +764,29 @@ static bool rebuild_scan_list(void)
 static void build_wifi_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
-    s_wifi = page(tile, "WI-FI", true, &list);
+    s_wifi = page(tile, MUSE_ZH("WI-FI", "无线网络"), true, &list);
     s_shown_scan_gen = UINT32_MAX;   /* the lists start empty */
     s_saved_n = -1;
     s_forget_armed = -1;
-    s_wifi_sw = switch_row(list, "Wi-Fi", muse_settings_wifi_on(), on_wifi_sw);
+    s_wifi_sw = switch_row(list, MUSE_ZH("Wi-Fi", "无线网络"), muse_settings_wifi_on(), on_wifi_sw);
     s_wifi_status = note(list, "");
 
     s_wifi_saved = column(list);
-    s_wifi_scan_btn = button(list, LV_SYMBOL_REFRESH "  Scan for networks", COLOR_ACCENT, on_wifi_scan, &s_wifi_scan_lbl);
+    s_wifi_scan_btn = button(list, MUSE_ZH(LV_SYMBOL_REFRESH "  Scan for networks", LV_SYMBOL_REFRESH "  扫描网络"),
+                             COLOR_ACCENT, on_wifi_scan, &s_wifi_scan_lbl);
     s_wifi_list = column(list);
 
-    row(list, LV_SYMBOL_EDIT, "Other network...", NULL, on_wifi_other, NULL);
-    lv_obj_t *mac = info_row(list, "MAC address");
+    row(list, LV_SYMBOL_EDIT, MUSE_ZH("Other network...", "其他网络…"), NULL, on_wifi_other, NULL);
+    lv_obj_t *mac = info_row(list, MUSE_ZH("MAC address", "MAC 地址"));
     uint8_t m[6];
     if (esp_read_mac(m, ESP_MAC_WIFI_STA) == ESP_OK) {
         char buf[18];
         snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
         lv_label_set_text(mac, buf);
     }
-    note(list, "Muse remembers up to 8 networks and joins the strongest one in range. Tap a saved one twice to "
-               "forget it.");
+    note(list, MUSE_ZH("Muse remembers up to 8 networks and joins the strongest one in range. Tap a saved one twice to "
+                       "forget it.",
+                       "Muse 最多保存 8 个网络，并自动连接附近信号最强的已保存网络。连续点按两次可忘记该网络。"));
 }
 
 static void tick_wifi(void)
@@ -780,23 +796,34 @@ static void tick_wifi(void)
     char buf[128];
     switch (w.state) {
     case MUSE_WIFI_OFF:
-        strlcpy(buf, "Wi-Fi is off", sizeof(buf));
+        strlcpy(buf, MUSE_ZH("Wi-Fi is off", "无线网络已关闭"), sizeof(buf));
         break;
     case MUSE_WIFI_NO_NETWORK:
-        strlcpy(buf, "No saved networks. Scan and pick one.", sizeof(buf));
+        strlcpy(buf, MUSE_ZH("No saved networks. Scan and pick one.", "没有已保存的网络。请扫描并选择网络。"), sizeof(buf));
         break;
     case MUSE_WIFI_CONNECTING:
+#if MUSE_SCREEN_ZH
+        snprintf(buf, sizeof(buf), "正在连接 %s", w.ssid);
+#else
         snprintf(buf, sizeof(buf), "Joining %s\n%s", w.ssid, w.detail);
+#endif
         break;
     case MUSE_WIFI_CONNECTED:
-        snprintf(buf, sizeof(buf), "Connected to %s\n%s  -  %d dBm", w.ssid, w.ip, w.rssi);
+        snprintf(buf, sizeof(buf), MUSE_ZH("Connected to %s\n%s  -  %d dBm", "已连接到 %s\n%s  -  %d 分贝毫瓦"),
+                 w.ssid, w.ip, w.rssi);
         break;
     case MUSE_WIFI_NOT_NEARBY:
-        strlcpy(buf, "No saved network nearby\nLooking again within a minute", sizeof(buf));
+        strlcpy(buf, MUSE_ZH("No saved network nearby\nLooking again within a minute",
+                            "附近没有已保存的网络\n将在一分钟内重新搜索"), sizeof(buf));
         break;
     case MUSE_WIFI_FAILED:
     default:
+#if MUSE_SCREEN_ZH
+        snprintf(buf, sizeof(buf), "无法连接到 %s\n%s", w.ssid,
+                 strcmp(w.detail, "Can't join; retrying") == 0 ? "正在重试…" : "请检查网络和密码");
+#else
         snprintf(buf, sizeof(buf), "Couldn't join %s\n%s", w.ssid, w.detail);
+#endif
         break;
     }
     set_text(s_wifi_status, buf);
@@ -809,7 +836,8 @@ static void tick_wifi(void)
     }
     lv_obj_set_flag(s_wifi_scan_btn, LV_OBJ_FLAG_HIDDEN, !on);
     lv_obj_set_flag(s_wifi_list, LV_OBJ_FLAG_HIDDEN, !on);
-    set_text(s_wifi_scan_lbl, muse_wifi_scanning() ? "Scanning..." : LV_SYMBOL_REFRESH "  Scan for networks");
+    set_text(s_wifi_scan_lbl, muse_wifi_scanning() ? MUSE_ZH("Scanning...", "正在扫描…") :
+             MUSE_ZH(LV_SYMBOL_REFRESH "  Scan for networks", LV_SYMBOL_REFRESH "  扫描网络"));
     rebuild_saved_list();
     tick_saved_list(&w);
     /* The scan found one: join it now rather than at the next look. */
@@ -835,7 +863,8 @@ static void on_hatch_host(lv_event_t *e)
     (void)e;
     char host[MUSE_HOST_MAX + 1];
     muse_settings_hatch_host(host);
-    open_text("Muse server", host, false, MUSE_HOST_MAX, "Empty for the default", on_hatch_host_done, s_hatch);
+    open_text(MUSE_ZH("Muse server", "Muse 服务器"), host, false, MUSE_HOST_MAX,
+              MUSE_ZH("Empty for the default", "留空使用默认值"), on_hatch_host_done, s_hatch);
 }
 
 static void on_hatch_vm(lv_event_t *e)
@@ -843,13 +872,15 @@ static void on_hatch_vm(lv_event_t *e)
     (void)e;
     char vm[MUSE_VM_MAX + 1];
     muse_settings_hatch_vm(vm);
-    open_text("VM ID", vm, false, MUSE_VM_MAX, "Optional", on_hatch_vm_done, s_hatch);
+    open_text(MUSE_ZH("VM ID", "虚拟机编号"), vm, false, MUSE_VM_MAX,
+              MUSE_ZH("Optional", "选填"), on_hatch_vm_done, s_hatch);
 }
 
 static void on_hatch_token(lv_event_t *e)
 {
     (void)e;
-    open_text("Device token", "", true, MUSE_TOKEN_MAX, "Empty keeps the current one", on_hatch_token_done, s_hatch);
+    open_text(MUSE_ZH("Device token", "设备令牌"), "", true, MUSE_TOKEN_MAX,
+              MUSE_ZH("Empty keeps the current one", "留空保留原令牌"), on_hatch_token_done, s_hatch);
 }
 
 static void on_hatch_test(lv_event_t *e)
@@ -864,46 +895,118 @@ static void on_link_reset(lv_event_t *e)
     (void)e;
     int64_t now = esp_timer_get_time();
     if (s_link_reset_armed_us && now - s_link_reset_armed_us < 5000000) {
-        set_text(s_link_reset_lbl, "Resetting...");
+        set_text(s_link_reset_lbl, MUSE_ZH("Resetting...", "正在重置…"));
         muse_link_reset_setup();
         return;
     }
     s_link_reset_armed_us = now;
-    set_text(s_link_reset_lbl, "Tap again to reset");
+    set_text(s_link_reset_lbl, MUSE_ZH("Tap again to reset", "再点一次确认重置"));
 }
 
 static void build_hatch_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
-    s_hatch = page(tile, "MUSE", true, &list);
+    s_hatch = page(tile, MUSE_ZH("MUSE", "Muse 与配对"), true, &list);
     s_link_reset_armed_us = 0;
     s_link_status = note(list, "");
-    button(list, "Reset pairing", COLOR_DANGER, on_link_reset, &s_link_reset_lbl);
+    button(list, MUSE_ZH("Reset pairing", "重置配对"), COLOR_DANGER, on_link_reset, &s_link_reset_lbl);
     s_hatch_status = note(list, "");
-    row(list, NULL, "Server", &s_hatch_host, on_hatch_host, NULL);
-    row(list, NULL, "VM ID", &s_hatch_vm, on_hatch_vm, NULL);
-    row(list, NULL, "Device token", &s_hatch_token, on_hatch_token, NULL);
-    button(list, "Test connection", COLOR_ACCENT, on_hatch_test, NULL);
-    note(list, "Pair with the Muse app to use your account; a device token here overrides it, and a long one is "
-               "easier to send over Bluetooth. The VM ID picks one of your VMs. "
-               "Reset pairing forgets Wi-Fi and the app pairing, then restarts.");
+    row(list, NULL, MUSE_ZH("Server", "服务器"), &s_hatch_host, on_hatch_host, NULL);
+    row(list, NULL, MUSE_ZH("VM ID", "虚拟机编号"), &s_hatch_vm, on_hatch_vm, NULL);
+    row(list, NULL, MUSE_ZH("Device token", "设备令牌"), &s_hatch_token, on_hatch_token, NULL);
+#if MUSE_SCREEN_ZH
+    lv_obj_set_style_max_width(s_hatch_token, 184, 0);
+#endif
+    button(list, MUSE_ZH("Test connection", "测试连接"), COLOR_ACCENT, on_hatch_test, NULL);
+    note(list, MUSE_ZH("Pair with the Muse app to use your account; a device token here overrides it, and a long one is "
+                       "easier to send over Bluetooth. The VM ID picks one of your VMs. "
+                       "Reset pairing forgets Wi-Fi and the app pairing, then restarts.",
+                       "在 Muse 应用中配对即可使用你的账号。手动填写的设备令牌优先使用，较长的令牌可通过蓝牙发送。"
+                       "虚拟机编号用于选择你的虚拟机。重置配对会清除无线网络和应用配对信息，然后重启设备。"));
 }
+
+static const char *muse_status_text(muse_hatch_state_t state)
+{
+#if MUSE_SCREEN_ZH
+    switch (state) {
+    case MUSE_HATCH_NOT_SET: return "未配置";
+    case MUSE_HATCH_OFFLINE: return "离线";
+    case MUSE_HATCH_UNTESTED: return "已保存";
+    case MUSE_HATCH_TESTING: return "正在连接";
+    case MUSE_HATCH_REACHABLE: return "已连接";
+    case MUSE_HATCH_UNREACHABLE: return "连接失败";
+    }
+    return "状态未知";
+#else
+    return muse_hatch_state_name(state);
+#endif
+}
+
+static const char *link_status_text(muse_link_state_t state)
+{
+#if MUSE_SCREEN_ZH
+    switch (state) {
+    case MUSE_LINK_BOOT: return "正在启动";
+    case MUSE_LINK_UNPAIRED: return "等待配对";
+    case MUSE_LINK_PAIRING: return "应用已连接";
+    case MUSE_LINK_CONFIRM: return "请按键确认配对";
+    case MUSE_LINK_CONNECTING: return "正在连接";
+    case MUSE_LINK_ONLINE: return "在线";
+    case MUSE_LINK_OFFLINE: return "离线";
+    case MUSE_LINK_ERROR: return "连接异常";
+    }
+    return "状态未知";
+#else
+    return muse_link_state_name(state);
+#endif
+}
+
+#if MUSE_SCREEN_ZH
+/* Show state-based guidance; recognize only known service descriptions. */
+static const char *muse_status_detail(const muse_hatch_status_t *h)
+{
+    switch (h->state) {
+    case MUSE_HATCH_NOT_SET: return "请在 Muse 应用中配对";
+    case MUSE_HATCH_OFFLINE: return "等待无线网络连接";
+    case MUSE_HATCH_REACHABLE:
+        if (strcmp(h->detail, "Aistone Ready") == 0) {
+            return "Aistone 已就绪";
+        }
+        if (strcmp(h->detail, "Aistone Mac") == 0) {
+            return "服务：Aistone Mac";
+        }
+        if (strcmp(h->detail, "Through Home Link, text replies") == 0) {
+            return "通过 Home Link 接收文字回复";
+        }
+        break;
+    default:
+        break;
+    }
+    return "";
+}
+#endif
 
 static void tick_hatch(void)
 {
-    char link[64];
-    snprintf(link, sizeof(link), "Muse app: %s\n%s", muse_link_hatch_linked() ? "paired" : "not paired",
-             muse_link_state_name(muse_link_state()));
+    char link[96];
+    snprintf(link, sizeof(link), MUSE_ZH("Muse app: %s\n%s", "Muse 应用：%s\n%s"),
+             muse_link_hatch_linked() ? MUSE_ZH("paired", "已配对") : MUSE_ZH("not paired", "未配对"),
+             link_status_text(muse_link_state()));
     set_text(s_link_status, link);
     if (s_link_reset_armed_us && esp_timer_get_time() - s_link_reset_armed_us >= 5000000) {
         s_link_reset_armed_us = 0;
-        set_text(s_link_reset_lbl, "Reset pairing");
+        set_text(s_link_reset_lbl, MUSE_ZH("Reset pairing", "重置配对"));
     }
 
     muse_hatch_status_t h;
     muse_hatch_status(&h);
     char buf[96];
-    snprintf(buf, sizeof(buf), "%s\n%s", muse_hatch_state_name(h.state), h.detail);
+#if MUSE_SCREEN_ZH
+    const char *detail = muse_status_detail(&h);
+    snprintf(buf, sizeof(buf), "%s%s%s", muse_status_text(h.state), detail[0] ? "\n" : "", detail);
+#else
+    snprintf(buf, sizeof(buf), "%s\n%s", muse_status_text(h.state), h.detail);
+#endif
     set_text(s_hatch_status, buf);
     lv_obj_set_style_text_color(s_hatch_status, lv_color_hex(h.state == MUSE_HATCH_REACHABLE ? COLOR_OK :
                                                              h.state == MUSE_HATCH_UNREACHABLE ? COLOR_WARN : COLOR_DIM), 0);
@@ -912,10 +1015,14 @@ static void tick_hatch(void)
     muse_settings_hatch_host(host);
     muse_settings_hatch_vm(vm);
     set_text(s_hatch_host, host);
-    set_text(s_hatch_vm, vm[0] ? vm : "Not set");
+    set_text(s_hatch_vm, vm[0] ? vm : MUSE_ZH("Not set", "未设置"));
     size_t n = muse_settings_hatch_token_len();
-    snprintf(buf, sizeof(buf), n ? "Set (%u chars)" : "Not set", (unsigned)n);
-    set_text(s_hatch_token, buf);
+    if (n) {
+        snprintf(buf, sizeof(buf), MUSE_ZH("Set (%u chars)", "已设置（%u 个字符）"), (unsigned)n);
+        set_text(s_hatch_token, buf);
+    } else {
+        set_text(s_hatch_token, MUSE_ZH("Not set", "未设置"));
+    }
 }
 
 /* ---------- Bluetooth ---------- */
@@ -934,12 +1041,13 @@ static void on_ble_forget(lv_event_t *e)
 static void build_ble_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
-    s_ble = page(tile, "BLUETOOTH", true, &list);
-    s_ble_sw = switch_row(list, "Phone setup", muse_settings_ble_on(), on_ble_sw);
+    s_ble = page(tile, MUSE_ZH("BLUETOOTH", "蓝牙"), true, &list);
+    s_ble_sw = switch_row(list, MUSE_ZH("Phone setup", "手机设置"), muse_settings_ble_on(), on_ble_sw);
     s_ble_status = note(list, "");
-    button(list, "Forget paired phones", COLOR_DANGER, on_ble_forget, NULL);
-    note(list, "When on, Muse is visible to phones nearby. Open tools/ble_setup.html in Chrome, "
-               "connect, and enter the code Muse shows to pair.");
+    button(list, MUSE_ZH("Forget paired phones", "忘记已配对的手机"), COLOR_DANGER, on_ble_forget, NULL);
+    note(list, MUSE_ZH("When on, Muse is visible to phones nearby. Open tools/ble_setup.html in Chrome, "
+                       "connect, and enter the code Muse shows to pair.",
+                       "开启后，附近的手机可以发现 Muse。用 Chrome 打开 tools/ble_setup.html，连接后输入 Muse 显示的配对码。"));
 }
 
 static void tick_ble(void)
@@ -949,14 +1057,15 @@ static void tick_ble(void)
     char buf[96];
     switch (b.state) {
     case MUSE_BLE_OFF:
-        strlcpy(buf, "Off", sizeof(buf));
+        strlcpy(buf, MUSE_ZH("Off", "已关闭"), sizeof(buf));
         break;
     case MUSE_BLE_ADVERTISING:
-        snprintf(buf, sizeof(buf), "Visible as %s", b.name);
+        snprintf(buf, sizeof(buf), MUSE_ZH("Visible as %s", "可发现，名称为 %s"), b.name);
         break;
     case MUSE_BLE_CONNECTED:
     default:
-        snprintf(buf, sizeof(buf), "Phone connected\n%s", b.secure ? "Paired" : "Waiting for pairing");
+        snprintf(buf, sizeof(buf), MUSE_ZH("Phone connected\n%s", "手机已连接\n%s"),
+                 b.secure ? MUSE_ZH("Paired", "已配对") : MUSE_ZH("Waiting for pairing", "等待配对"));
         break;
     }
     set_text(s_ble_status, buf);
@@ -971,7 +1080,7 @@ static void tick_ble(void)
 
 static void set_val(lv_obj_t *l, const char *fmt, int v)
 {
-    char buf[16];
+    char buf[32];
     snprintf(buf, sizeof(buf), fmt, v);
     set_text(l, buf);
 }
@@ -996,7 +1105,7 @@ static void on_volume(lv_event_t *e)
 static void on_gain(lv_event_t *e)
 {
     int db = lv_slider_get_value(s_gain_sl) * 3;
-    set_val(s_gain_val, "%d dB", db);
+    set_val(s_gain_val, MUSE_ZH("%d dB", "%d 分贝"), db);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
         muse_settings_set_mic_gain(db);
     } else {
@@ -1018,17 +1127,18 @@ static void on_bright(lv_event_t *e)
 static void build_sound_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
-    s_sound = page(tile, "SOUND", true, &list);
-    s_spk_sw = switch_row(list, "Speaker", muse_settings_speaker_on(), on_speaker_sw);
-    s_vol_sl = slider(list, "Volume", 0, 100, muse_settings_volume(), &s_vol_val, on_volume);
-    s_gain_sl = slider(list, "Mic gain", 0, MUSE_MIC_GAIN_MAX / 3, muse_settings_mic_gain() / 3, &s_gain_val, on_gain);
+    s_sound = page(tile, MUSE_ZH("SOUND", "声音"), true, &list);
+    s_spk_sw = switch_row(list, MUSE_ZH("Speaker", "扬声器"), muse_settings_speaker_on(), on_speaker_sw);
+    s_vol_sl = slider(list, MUSE_ZH("Volume", "音量"), 0, 100, muse_settings_volume(), &s_vol_val, on_volume);
+    s_gain_sl = slider(list, MUSE_ZH("Mic gain", "麦克风增益"), 0, MUSE_MIC_GAIN_MAX / 3,
+                       muse_settings_mic_gain() / 3, &s_gain_val, on_gain);
 
     lv_obj_t *meter = lv_obj_create(list);
     lv_obj_remove_style_all(meter);
     lv_obj_set_size(meter, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_style_pad_hor(meter, 8, 0);
     lv_obj_remove_flag(meter, LV_OBJ_FLAG_SCROLLABLE);
-    label(meter, &lv_font_montserrat_16, COLOR_DIM, "Mic level");
+    label(meter, &lv_font_montserrat_16, COLOR_DIM, MUSE_ZH("Mic level", "麦克风电平"));
     s_mic_val = label(meter, &lv_font_montserrat_16, COLOR_DIM, "");
     lv_obj_align(s_mic_val, LV_ALIGN_TOP_RIGHT, 0, 0);
     s_mic_bar = lv_bar_create(meter);
@@ -1037,12 +1147,14 @@ static void build_sound_page(lv_obj_t *tile)
     lv_bar_set_range(s_mic_bar, 0, 60);   /* -70..-10 dBFS */
     lv_obj_set_style_bg_color(s_mic_bar, lv_color_hex(0x2a2345), LV_PART_MAIN);
     lv_obj_set_style_anim_duration(s_mic_bar, 80, 0);
-    note(list, "Talk at arm's length: the bar should reach green (-30 to -15 dBFS) without going orange.");
+    note(list, MUSE_ZH("Talk at arm's length: the bar should reach green (-30 to -15 dBFS) without going orange.",
+                       "在一臂远处说话，电平条应达到绿色区域（-30 到 -15 满刻度分贝），不要进入橙色区域。"));
 
-    s_bright_sl = slider(list, "Brightness", 10, 100, muse_settings_brightness(), &s_bright_val, on_bright);
+    s_bright_sl = slider(list, MUSE_ZH("Brightness", "亮度"), 10, 100,
+                         muse_settings_brightness(), &s_bright_val, on_bright);
 
     set_val(s_vol_val, "%d%%", muse_settings_volume());
-    set_val(s_gain_val, "%d dB", muse_settings_mic_gain() / 3 * 3);
+    set_val(s_gain_val, MUSE_ZH("%d dB", "%d 分贝"), muse_settings_mic_gain() / 3 * 3);
     set_val(s_bright_val, "%d%%", muse_settings_brightness());
 }
 
@@ -1058,7 +1170,7 @@ static void tick_sound(void)
     lv_bar_set_value(s_mic_bar, v, LV_ANIM_ON);
     uint32_t color = db > -12.0f ? COLOR_WARN : (db > -30.0f ? COLOR_OK : COLOR_ACCENT);
     lv_obj_set_style_bg_color(s_mic_bar, lv_color_hex(color), LV_PART_INDICATOR);
-    set_val(s_mic_val, "%d dBFS", (int)db);
+    set_val(s_mic_val, MUSE_ZH("%d dBFS", "%d 满刻度分贝"), (int)db);
 }
 
 /* ---------- Sleep ---------- */
@@ -1077,14 +1189,14 @@ static void on_sleep_now(lv_event_t *e)
 static void build_sleep_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
-    s_sleep = page(tile, "AUTO-SLEEP", true, &list);
-    note(list, "Turn the screen off after Muse has been idle for:");
+    s_sleep = page(tile, MUSE_ZH("AUTO-SLEEP", "自动休眠"), true, &list);
+    note(list, MUSE_ZH("Turn the screen off after Muse has been idle for:", "Muse 闲置多久后自动熄屏："));
     for (int i = 0; i < SLEEP_COUNT; i++) {
         row(list, NULL, SLEEP_NAMES[i], &s_sleep_checks[i], on_sleep_choice, (void *)(intptr_t)i);
         lv_obj_set_style_text_color(s_sleep_checks[i], lv_color_hex(COLOR_ACCENT), 0);
     }
-    button(list, LV_SYMBOL_EYE_CLOSE "  Sleep now", COLOR_ACCENT, on_sleep_now, NULL);
-    note(list, "Tap the screen or press either button to wake.");
+    button(list, MUSE_ZH(LV_SYMBOL_EYE_CLOSE "  Sleep now", LV_SYMBOL_EYE_CLOSE "  立即休眠"), COLOR_ACCENT, on_sleep_now, NULL);
+    note(list, MUSE_ZH("Tap the screen or press either button to wake.", "轻触屏幕或按 BOOT 键即可唤醒。"));
 }
 
 static const char *sleep_name(int secs)
@@ -1094,7 +1206,7 @@ static const char *sleep_name(int secs)
             return SLEEP_NAMES[i];
         }
     }
-    return "Custom";
+    return MUSE_ZH("Custom", "自定义");
 }
 
 static void tick_sleep(void)
@@ -1117,20 +1229,22 @@ static void on_battery_reset(lv_event_t *e)
 static void build_battery_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
-    s_battery = page(tile, "BATTERY", true, &list);
+    s_battery = page(tile, MUSE_ZH("BATTERY", "电池"), true, &list);
     s_batt_shown_us = 0;
     s_batt_status = note(list, "");
-    s_batt_level = info_row(list, "Battery");
-    s_batt_drain = info_row(list, "Used");
-    s_batt_full = info_row(list, "A full charge");
-    s_batt_off = info_row(list, "Screen off");
-    s_batt_slept = info_row(list, "Chip asleep");
-    s_batt_wakes = info_row(list, "Wakes");
-    s_batt_busy = info_row(list, "CPU busy");
+    s_batt_level = info_row(list, MUSE_ZH("Battery", "电池电量"));
+    s_batt_drain = info_row(list, MUSE_ZH("Used", "已耗电量"));
+    s_batt_full = info_row(list, MUSE_ZH("A full charge", "满电续航"));
+    s_batt_off = info_row(list, MUSE_ZH("Screen off", "熄屏占比"));
+    s_batt_slept = info_row(list, MUSE_ZH("Chip asleep", "芯片浅睡占比"));
+    s_batt_wakes = info_row(list, MUSE_ZH("Wakes", "唤醒频率"));
+    s_batt_busy = info_row(list, MUSE_ZH("CPU busy", "处理器忙碌占比"));
     s_batt_awake = note(list, "");
-    button(list, LV_SYMBOL_REFRESH "  Start over", COLOR_ACCENT, on_battery_reset, NULL);
-    note(list, "Measures from unplugging USB until it's plugged back in. The gauge moves in 1% steps, so give it a "
-               "few hours. Chip asleep is time in light sleep; CPU busy is time a core was running a task.");
+    button(list, MUSE_ZH(LV_SYMBOL_REFRESH "  Start over", LV_SYMBOL_REFRESH "  重新测量"), COLOR_ACCENT, on_battery_reset, NULL);
+    note(list, MUSE_ZH("Measures from unplugging USB until it's plugged back in. The gauge moves in 1% steps, so give it a "
+                       "few hours. Chip asleep is time in light sleep; CPU busy is time a core was running a task.",
+                       "拔下 USB 开始测量，重新插入后结束。电量以 1% 为单位变化，建议测量几小时。"
+                       "芯片浅睡指轻度休眠；处理器忙碌指至少一个核心正在执行任务。"));
 }
 
 /* A per-mille figure as a percentage. */
@@ -1153,26 +1267,28 @@ static void tick_battery(void)
     muse_battery_t b;
     muse_battery_read(&b);
     muse_power_t p = muse_state_power();
-    char buf[96], t[24];
+    char buf[128], t[48];
 
     int h = (int)(b.secs / 3600), m = (int)(b.secs / 60 % 60);
     if (h) {
-        snprintf(t, sizeof(t), "%d h %d min", h, m);
+        snprintf(t, sizeof(t), MUSE_ZH("%d h %d min", "%d 小时 %d 分钟"), h, m);
     } else {
-        snprintf(t, sizeof(t), "%d min", m);
+        snprintf(t, sizeof(t), MUSE_ZH("%d min", "%d 分钟"), m);
     }
     if (!b.started) {
-        strlcpy(buf, p.battery_pct < 0 ? "No battery" : "Unplug USB to start measuring.", sizeof(buf));
+        strlcpy(buf, p.battery_pct < 0 ? MUSE_ZH("No battery", "无电池") :
+                MUSE_ZH("Unplug USB to start measuring.", "拔下 USB 即可开始测量。"), sizeof(buf));
     } else {
-        snprintf(buf, sizeof(buf), b.running ? "On battery for %s" : "Last run: %s on battery", t);
+        snprintf(buf, sizeof(buf), b.running ? MUSE_ZH("On battery for %s", "已使用电池 %s") :
+                 MUSE_ZH("Last run: %s on battery", "上次电池供电：%s"), t);
     }
     set_text(s_batt_status, buf);
 
     if (p.battery_pct < 0) {
-        strlcpy(buf, "None", sizeof(buf));
+        strlcpy(buf, MUSE_ZH("None", "无"), sizeof(buf));
     } else if (p.battery_mv) {
-        snprintf(buf, sizeof(buf), "%s%d%%  %d.%02d V", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct,
-                 p.battery_mv / 1000, p.battery_mv % 1000 / 10);
+        snprintf(buf, sizeof(buf), MUSE_ZH("%s%d%%  %d.%02d V", "%s%d%%  %d.%02d 伏"),
+                 p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct, p.battery_mv / 1000, p.battery_mv % 1000 / 10);
     } else {
         snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct);
     }
@@ -1183,14 +1299,14 @@ static void tick_battery(void)
         set_text(s_batt_drain, "-");
         set_text(s_batt_full, "-");
     } else if (muse_battery_drain(&b, &rate10, &full_h)) {
-        snprintf(buf, sizeof(buf), "%d%%, %d.%d%%/h", used, rate10 / 10, rate10 % 10);
+        snprintf(buf, sizeof(buf), MUSE_ZH("%d%%, %d.%d%%/h", "%d%%，每小时 %d.%d%%"), used, rate10 / 10, rate10 % 10);
         set_text(s_batt_drain, buf);
-        snprintf(buf, sizeof(buf), "lasts ~%d h", full_h);
+        snprintf(buf, sizeof(buf), MUSE_ZH("lasts ~%d h", "约 %d 小时"), full_h);
         set_text(s_batt_full, buf);
     } else {
-        snprintf(buf, sizeof(buf), "%d%% so far", used > 0 ? used : 0);
+        snprintf(buf, sizeof(buf), MUSE_ZH("%d%% so far", "已用 %d%%"), used > 0 ? used : 0);
         set_text(s_batt_drain, buf);
-        set_text(s_batt_full, "measuring");
+        set_text(s_batt_full, MUSE_ZH("measuring", "测量中"));
     }
 
     set_pm(s_batt_off, b.started ? b.screen_off_pm : -1);
@@ -1198,14 +1314,23 @@ static void tick_battery(void)
     set_pm(s_batt_busy, b.started ? b.busy_pm : -1);
     if (b.started && b.secs && b.slept_pm >= 0) {
         int per10 = (int)(b.sleeps * 10LL / b.secs);
-        snprintf(buf, sizeof(buf), "%d.%d/s", per10 / 10, per10 % 10);
+        snprintf(buf, sizeof(buf), MUSE_ZH("%d.%d/s", "每秒 %d.%d 次"), per10 / 10, per10 % 10);
         set_text(s_batt_wakes, buf);
     } else {
         set_text(s_batt_wakes, "-");
     }
     buf[0] = '\0';
     if (b.started && b.awake[0]) {
+#if MUSE_SCREEN_ZH
+        if (strcmp(b.awake, "nothing") == 0) {
+            strlcpy(buf, "没有阻止休眠的电源管理锁", sizeof(buf));
+        } else {
+            /* Keep diagnostic lock identifiers and percentages as reported. */
+            snprintf(buf, sizeof(buf), "阻止休眠的电源管理锁：%s", b.awake);
+        }
+#else
         snprintf(buf, sizeof(buf), "Also kept awake by: %s", b.awake);
+#endif
     }
     set_text(s_batt_awake, buf);
 }
@@ -1223,14 +1348,18 @@ static void on_power_off(lv_event_t *e)
 static void build_power_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
-    s_power = page(tile, "POWER", true, &list);
-    note(list, "Power Muse off completely?");
-    button(list, LV_SYMBOL_POWER "  Power off", COLOR_DANGER, on_power_off, NULL);
-    button(list, "Cancel", COLOR_TEXT, on_back, NULL);
+    s_power = page(tile, MUSE_ZH("POWER", "电源"), true, &list);
+    note(list, MUSE_ZH("Power Muse off completely?", "要关闭 Muse 设备吗？"));
+    button(list, MUSE_ZH(LV_SYMBOL_POWER "  Power off", LV_SYMBOL_POWER "  关机"), COLOR_DANGER, on_power_off, NULL);
+    button(list, MUSE_ZH("Cancel", "取消"), COLOR_TEXT, on_back, NULL);
+#if MUSE_SCREEN_ZH
+    note(list, "关机后，按复位键或重新接通电源即可开机。若只想熄屏，请在「休眠」中选择「立即休眠」。");
+#else
     char text[128];
     snprintf(text, sizeof(text), "Press the %s button to turn it back on. To just turn the screen off, press the %s button.",
              muse_board->talk_button, muse_board->aux_button);
     note(list, text);
+#endif
 }
 
 /* ---------- Home ---------- */
@@ -1246,14 +1375,14 @@ static const page_t POWER = { &s_power, build_power_page };
 static void build_home(lv_obj_t *tile)
 {
     lv_obj_t *list;
-    s_home = page(tile, "SETTINGS", false, &list);
-    row(list, LV_SYMBOL_WIFI, "Wi-Fi", &s_home_wifi, on_nav, (void *)&WIFI);
-    row(list, LV_SYMBOL_HOME, "Muse", &s_home_hatch, on_nav, (void *)&HATCH);
-    row(list, LV_SYMBOL_BLUETOOTH, "Bluetooth", &s_home_ble, on_nav, (void *)&BLE);
-    row(list, LV_SYMBOL_VOLUME_MAX, "Sound", &s_home_sound, on_nav, (void *)&SOUND);
-    row(list, LV_SYMBOL_EYE_CLOSE, "Sleep", &s_home_sleep, on_nav, (void *)&SLEEP);
-    row(list, LV_SYMBOL_BATTERY_FULL, "Battery", &s_home_battery, on_nav, (void *)&BATTERY);
-    row(list, LV_SYMBOL_POWER, "Power off", NULL, on_nav, (void *)&POWER);
+    s_home = page(tile, MUSE_ZH("SETTINGS", "设置"), false, &list);
+    row(list, LV_SYMBOL_WIFI, MUSE_ZH("Wi-Fi", "无线网络"), &s_home_wifi, on_nav, (void *)&WIFI);
+    row(list, LV_SYMBOL_HOME, MUSE_ZH("Muse", "Muse 与配对"), &s_home_hatch, on_nav, (void *)&HATCH);
+    row(list, LV_SYMBOL_BLUETOOTH, MUSE_ZH("Bluetooth", "蓝牙"), &s_home_ble, on_nav, (void *)&BLE);
+    row(list, LV_SYMBOL_VOLUME_MAX, MUSE_ZH("Sound", "声音"), &s_home_sound, on_nav, (void *)&SOUND);
+    row(list, LV_SYMBOL_EYE_CLOSE, MUSE_ZH("Sleep", "休眠"), &s_home_sleep, on_nav, (void *)&SLEEP);
+    row(list, LV_SYMBOL_BATTERY_FULL, MUSE_ZH("Battery", "电池"), &s_home_battery, on_nav, (void *)&BATTERY);
+    row(list, LV_SYMBOL_POWER, MUSE_ZH("Power off", "关机"), NULL, on_nav, (void *)&POWER);
     s_about = note(list, "");
 }
 
@@ -1261,35 +1390,39 @@ static void tick_home(void)
 {
     muse_wifi_status_t w;
     muse_wifi_status(&w);
-    static const char *const WIFI_VALUES[] = { "Off", "Not set", "Joining", "", "Failed", "Not nearby" };
+    static const char *const WIFI_VALUES[] = {
+        MUSE_ZH("Off", "已关闭"), MUSE_ZH("Not set", "未设置"), MUSE_ZH("Joining", "正在连接"), "",
+        MUSE_ZH("Failed", "连接失败"), MUSE_ZH("Not nearby", "附近无已存网络"),
+    };
     set_text(s_home_wifi, w.state == MUSE_WIFI_CONNECTED ? w.ssid : WIFI_VALUES[w.state]);
 
     muse_hatch_status_t h;
     muse_hatch_status(&h);
-    set_text(s_home_hatch, muse_hatch_state_name(h.state));
+    set_text(s_home_hatch, muse_status_text(h.state));
 
     muse_ble_status_t b;
     muse_ble_status(&b);
-    set_text(s_home_ble, b.state == MUSE_BLE_OFF ? "Off" : (b.state == MUSE_BLE_CONNECTED ? "Connected" : "On"));
+    set_text(s_home_ble, b.state == MUSE_BLE_OFF ? MUSE_ZH("Off", "已关闭") :
+             (b.state == MUSE_BLE_CONNECTED ? MUSE_ZH("Connected", "已连接") : MUSE_ZH("On", "已开启")));
 
     if (muse_settings_speaker_on()) {
-        set_val(s_home_sound, "Vol %d%%", muse_settings_volume());
+        set_val(s_home_sound, MUSE_ZH("Vol %d%%", "音量 %d%%"), muse_settings_volume());
     } else {
-        set_text(s_home_sound, "Muted");
+        set_text(s_home_sound, MUSE_ZH("Muted", "静音"));
     }
     set_text(s_home_sleep, sleep_name(muse_settings_sleep_s()));
 
     muse_power_t p = muse_state_power();
     char buf[96];
     if (p.battery_pct < 0) {
-        strlcpy(buf, "USB", sizeof(buf));
+        strlcpy(buf, MUSE_ZH("USB", "外接供电"), sizeof(buf));
     } else {
         snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct);
     }
     set_text(s_home_battery, buf);
 
-    snprintf(buf, sizeof(buf), "Muse %s  -  %s", esp_app_get_description()->version,
-             w.state == MUSE_WIFI_CONNECTED ? w.ip : "offline");
+    snprintf(buf, sizeof(buf), MUSE_ZH("Muse %s  -  %s", "固件 %s  -  %s"), esp_app_get_description()->version,
+             w.state == MUSE_WIFI_CONNECTED ? w.ip : MUSE_ZH("offline", "离线"));
     set_text(s_about, buf);
 }
 

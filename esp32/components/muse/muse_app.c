@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include "sdkconfig.h"
+
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -26,8 +28,12 @@
 #include "muse_ble.h"
 #include "muse_chat.h"
 #include "muse_input.h"
+#include "muse_locale.h"
 #include "muse_settings.h"
 #include "muse_state.h"
+#ifdef CONFIG_MUSE_HATCH
+#include "muse_token.h"
+#endif
 #include "muse_ui.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
@@ -69,12 +75,15 @@ void muse_app_run(const muse_board_t *board)
     muse_settings_set_listener(on_setting);
     muse_state_init();
     muse_battery_init();
-    muse_state_set_caption("WAKING UP...");
+    muse_state_set_caption(MUSE_ZH("WAKING UP...", "正在启动…"));
     ESP_ERROR_CHECK(muse_ui_start());
     ESP_LOGI(TAG, "UI built: free internal %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
     QueueHandle_t q = xQueueCreate(16, sizeof(muse_input_event_t));
     ESP_ERROR_CHECK(muse_input_start(q));
+    ESP_LOGI(TAG, "after input: int %u dma %u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
 
     /* Let the boot animation (flame ignites, eyes open) play out. */
     vTaskDelay(pdMS_TO_TICKS(1400));
@@ -89,6 +98,10 @@ void muse_app_run(const muse_board_t *board)
     /* Home Link owns the radios; these just hand it the saved settings. */
     muse_wifi_apply();
     muse_ble_apply();
+#ifdef CONFIG_MUSE_HATCH
+    muse_jarvis_mode_sync_start();
+    muse_token_start();   /* today's token spend, for the TOKEN page */
+#endif
     ESP_LOGI(TAG, "ready: free heap %u internal, %u psram",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

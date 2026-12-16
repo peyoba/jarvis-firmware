@@ -2083,6 +2083,11 @@ extern "C" size_t muse_hatch_turn_audio_wait(const int16_t *pcm, size_t frames, 
     return xStreamBufferSend(s_in, pcm, frames * sizeof(int16_t), pdMS_TO_TICKS(wait_ms)) / sizeof(int16_t);
 }
 
+extern "C" void muse_hatch_turn_note(bool note)
+{
+    (void)note;   /* the VM files notes from the app, not from a turn */
+}
+
 extern "C" void muse_hatch_turn_end(void)
 {
     post(CMD_END, s_gen.load());

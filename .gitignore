@@ -24,3 +24,5 @@ muse-simulator.ppm
 # Local gadget provisioning and original-device flash backups.
 .sdk-token
 /backups/
+# 本机刷机前的分区备份（nvs/otadata，含 Wi-Fi 凭据，绝不入库）
+esp32/backup/

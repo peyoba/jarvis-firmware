@@ -39,12 +39,12 @@ void muse_hatch_report(muse_hatch_state_t state, const char *detail)
 
 bool muse_hatch_configured(void)
 {
-    return muse_settings_hatch_token_len() > 0 || muse_link_hatch_linked();
+    return true; /* Jarvis dual-mode is always configured */
 }
 
 void muse_hatch_test(void)
 {
-    if (!muse_hatch_configured() || !muse_wifi_connected()) {
+    if (!muse_wifi_connected()) {
         return;
     }
     muse_hatch_report(MUSE_HATCH_TESTING, "Connecting...");
@@ -59,11 +59,6 @@ void muse_hatch_config_changed(void)
 
 void muse_hatch_status(muse_hatch_status_t *out)
 {
-    if (!muse_hatch_configured()) {
-        out->state = MUSE_HATCH_NOT_SET;
-        strlcpy(out->detail, "Pair in the Muse app", sizeof(out->detail));
-        return;
-    }
     portENTER_CRITICAL(&s_lock);
     out->state = s_result;
     strlcpy(out->detail, s_detail, sizeof(out->detail));
@@ -71,8 +66,6 @@ void muse_hatch_status(muse_hatch_status_t *out)
     if (!muse_wifi_connected() && out->state != MUSE_HATCH_TESTING) {
         out->state = MUSE_HATCH_OFFLINE;
         strlcpy(out->detail, "Waiting for Wi-Fi", sizeof(out->detail));
-    } else if (out->state == MUSE_HATCH_UNTESTED && !out->detail[0]) {
-        strlcpy(out->detail, "Connects when you talk", sizeof(out->detail));
     }
 }
 

@@ -16,6 +16,10 @@ limitations under the License.
 
 # Muse Gadgets
 
+> **ESP32-S31-Korvo-1 / Jarvis 开发分支**：本仓库保留 Muse SDK 上游历史，
+> 本地固件工程入口、配置、构建及推送准备见 [Jarvis 工程说明](JARVIS.md)。
+> 下文保留上游项目介绍；当前 Korvo 移植的差异以工程说明为准。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/images/muse-gadgets-dark.png">

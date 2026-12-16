@@ -1,0 +1,4 @@
+# Copy to sdkconfig.token and fill in your Muse SDK token locally.
+# tools/muse/board.sh loads sdkconfig.token if it exists.
+# Never commit the filled-in file or paste its contents into logs.
+CONFIG_GADGET_SDK_TOKEN=""

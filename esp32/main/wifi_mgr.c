@@ -215,8 +215,8 @@ void wifi_mgr_init(void) {
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     wifi_country_t country = {
-        .cc = "US", .schan = 1, .nchan = 13,
-        .policy = WIFI_COUNTRY_POLICY_MANUAL,
+        .cc = "CN", .schan = 1, .nchan = 13,
+        .policy = WIFI_COUNTRY_POLICY_AUTO,
     };
     ESP_ERROR_CHECK(esp_wifi_set_country(&country));
     ESP_ERROR_CHECK(esp_wifi_start());
@@ -270,13 +270,9 @@ bool wifi_mgr_connect(const char *ssid, const char *password, int timeout_ms) {
         strncpy((char *)wc.sta.password, password, sizeof(wc.sta.password) - 1);
     }
     wc.sta.threshold.authmode = WIFI_AUTH_OPEN;
-    wc.sta.pmf_cfg.capable = true;
-#if CONFIG_MUSE_ENABLED
-    // Beacons between wakes in max modem sleep (Muse asleep on battery):
-    // about 1 s at the usual 102.4 ms interval, a third of the wakes of the
-    // default 3. Min modem sleep (awake between turns) wakes every DTIM.
-    wc.sta.listen_interval = 10;
-#endif
+    wc.sta.pmf_cfg.capable = false;
+    wc.sta.pmf_cfg.required = false;
+    wc.sta.listen_interval = 0;
 
     // If we have a cached BSSID for this SSID from a recent scan, target it
     // directly with WIFI_FAST_SCAN. This skips the ~10s all-channel re-scan

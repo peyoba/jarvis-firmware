@@ -31,20 +31,30 @@
 #include "src/draw/lv_image_decoder_private.h"   /* custom decoder */
 #include "src/misc/lv_area_private.h"            /* lv_area_intersect, for the ring */
 
+#include "muse_audio.h"
 #include "muse_ble.h"
 #include "muse_board.h"
 #include "muse_chat.h"
 #include "muse_console.h"
+#include "muse_input.h"
+#include "muse_idle_policy.h"
+#include "muse_dashboard_layout.h"
 #include "muse_link.h"
+#include "muse_locale.h"
 #include "muse_mem.h"
 #include "muse_menu.h"
 #include "muse_pixel.h"
+#include "muse_recorder.h"
+#include "muse_recorder_ui.h"
 #include "muse_settings.h"
 #include "muse_settings_ui.h"
 #include "muse_state.h"
 #include "muse_wifi.h"
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
+#endif
+#ifdef CONFIG_MUSE_HATCH
+#include "muse_token.h"
 #endif
 
 static const char *TAG = "muse_ui";
@@ -78,12 +88,16 @@ static const char *TAG = "muse_ui";
 #define FONT_COMPACT (&lv_font_montserrat_14)
 #endif
 
+LV_FONT_DECLARE(muse_font_cjk_16);
+
+
 /*
  * Two layouts: the full one (round 466 px or similar) with a progress ring,
  * level meter and settings tile, and a compact one for tiny screens (128 px)
  * where Muse fills the screen and text overlays it.
  */
 static int s_w, s_h;
+static muse_dashboard_layout_t s_dashboard;
 static bool s_small;
 static bool s_tall;         /* compact, with room above and below Muse (StickS3) */
 static int s_canvas_px;     /* Muse's size on screen */
@@ -108,6 +122,16 @@ static lv_obj_t *s_state_lbl;
 static lv_obj_t *s_name_lbl;    /* this gadget's own name, to tell it from the next one */
 static lv_obj_t *s_power_lbl;
 static lv_obj_t *s_caption_lbl;
+static lv_obj_t *s_idle_lbl;    /* 时钟 / 天气 / Token，宽屏使用独立区域 */
+static lv_obj_t *s_idle_card, *s_idle_token_card, *s_idle_token_lbl;
+#if LV_USE_MSGBOX
+static lv_obj_t *s_idle_source_btn, *s_idle_source_dialog;
+static char s_idle_source_credit[144];
+#endif
+static bool s_idle_text;        /* idle_status 已经填过内容 */
+static bool s_idle_shown;       /* 上一次的显示状态，只在切换时打日志 */
+static bool s_idle_independent; /* 宽屏不再被 TF 错误字幕隐藏 */
+static const char *TAG_UI = "muse.ui";
 static lv_obj_t *s_reply_lbl;   /* full layout: the reply's page while answering */
 static lv_obj_t *s_meter[METER_SEGS];
 static lv_obj_t *s_speaker;
@@ -129,7 +153,7 @@ static bool s_ready;
 static float s_level;
 static int s_shown_state = -1;
 static const char *s_shown_name;
-static const char *s_idle_name = "READY";   /* idle's label: set by the Wi-Fi state */
+static const char *s_idle_name = MUSE_ZH("Aistone", "小团子");
 static int s_shown_lit = -1;
 static uint32_t s_shown_accent;
 static bool s_meter_visible = true;
@@ -166,13 +190,13 @@ static int s_muse_y;            /* and now */
 static int s_from_px, s_from_y, s_to_px, s_to_y;
 
 static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
-    [MUSE_MODE_BOOT] = "WAKING UP",
-    [MUSE_MODE_IDLE] = "READY",
-    [MUSE_MODE_LISTENING] = "LISTENING",
-    [MUSE_MODE_THINKING] = "THINKING",
-    [MUSE_MODE_SPEAKING] = "SPEAKING",
-    [MUSE_MODE_ERROR] = "ERROR",
-    [MUSE_MODE_OFF] = "GOODBYE",
+    [MUSE_MODE_BOOT] = MUSE_ZH("WAKING UP", "正在启动"),
+    [MUSE_MODE_IDLE] = MUSE_ZH("Aistone", "小团子"),
+    [MUSE_MODE_LISTENING] = MUSE_ZH("LISTENING", "正在聆听"),
+    [MUSE_MODE_THINKING] = MUSE_ZH("THINKING", "正在思考"),
+    [MUSE_MODE_SPEAKING] = MUSE_ZH("SPEAKING", "正在回答"),
+    [MUSE_MODE_ERROR] = MUSE_ZH("ERROR", "发生异常"),
+    [MUSE_MODE_OFF] = MUSE_ZH("GOODBYE", "正在关机"),
 };
 
 /*
@@ -306,6 +330,12 @@ static int32_t rect_cells(const lv_area_t *r)
 
 static void invalidate_muse(void)
 {
+#ifdef MUSE_AVATAR_BITMAP
+    /* A detailed portrait can change between the coarse cell sample points
+     * (eyelids, mouth, motion). Never miss those changes or leave stale pixels. */
+    lv_obj_invalidate(s_canvas);
+    return;
+#endif
     if (!s_cells) {
         lv_obj_invalidate(s_canvas);
         return;
@@ -496,12 +526,14 @@ static void on_speaker_event(lv_event_t *e)
         muse_settings_set_speaker_on(!on);
         show_speaker(!on);
         if (idle) {
-            muse_state_set_caption(on ? "SPEAKER OFF" : "SPEAKER ON");
+            muse_state_set_caption(on ? MUSE_ZH("SPEAKER OFF", "扬声器已关闭") : MUSE_ZH("SPEAKER ON", "扬声器已开启"));
         }
         break;
     case LV_EVENT_SHORT_CLICKED:
+        muse_settings_set_speaker_on(!on);
+        show_speaker(!on);
         if (idle) {
-            muse_state_set_caption(on ? "HOLD TO MUTE" : "HOLD TO UNMUTE");
+            muse_state_set_caption(on ? MUSE_ZH("MUTE", "已静音") : MUSE_ZH("UNMUTE", "已取消静音"));
         }
         break;
     case LV_EVENT_RELEASED:
@@ -511,6 +543,417 @@ static void on_speaker_event(lv_event_t *e)
     default:
         break;
     }
+}
+
+static lv_obj_t *s_vol_panel;
+static lv_obj_t *s_vol_lbl;
+static int s_shown_vol = -1;
+
+static void on_vol_down_click(lv_event_t *e)
+{
+    (void)e;
+    int v = muse_settings_volume();
+    v = (v >= 10) ? (v - 10) : 0;
+    muse_settings_set_volume(v);
+    muse_audio_set_volume(v);
+    if (v == 0) {
+        muse_settings_set_speaker_on(false);
+        show_speaker(false);
+    }
+    muse_state_poke();
+}
+
+static void on_vol_up_click(lv_event_t *e)
+{
+    (void)e;
+    int v = muse_settings_volume();
+    v = (v <= 90) ? (v + 10) : 100;
+    muse_settings_set_volume(v);
+    muse_audio_set_volume(v);
+    if (!muse_settings_speaker_on()) {
+        muse_settings_set_speaker_on(true);
+        show_speaker(true);
+    }
+    muse_state_poke();
+}
+
+/* 静音 / 恢复：音量键上的静音和触摸双击走同一条逻辑。 */
+static void mute_toggle(void)
+{
+    static int s_pre_mute_vol = 65;
+    int v = muse_settings_volume();
+    if (v > 0 && muse_settings_speaker_on()) {
+        s_pre_mute_vol = v;
+        muse_settings_set_volume(0);
+        muse_audio_set_volume(0);
+        muse_settings_set_speaker_on(false);
+        show_speaker(false);
+    } else {
+        v = (s_pre_mute_vol > 0) ? s_pre_mute_vol : 65;
+        muse_settings_set_volume(v);
+        muse_audio_set_volume(v);
+        muse_settings_set_speaker_on(true);
+        show_speaker(true);
+    }
+    muse_state_poke();
+}
+
+static void on_vol_lbl_click(lv_event_t *e)
+{
+    (void)e;
+    mute_toggle();
+}
+
+static void build_volume_control(lv_obj_t *face)
+{
+    if (s_small || !muse_board->touch) {
+        return;
+    }
+    s_vol_panel = lv_obj_create(face);
+    lv_obj_remove_style_all(s_vol_panel);
+    lv_obj_set_size(s_vol_panel, 180, 44);
+    lv_obj_set_style_radius(s_vol_panel, 22, 0);
+    lv_obj_set_style_bg_color(s_vol_panel, lv_color_hex(0x1a1530), 0);
+    lv_obj_set_style_bg_opa(s_vol_panel, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(s_vol_panel, lv_color_hex(0x403560), 0);
+    lv_obj_set_style_border_width(s_vol_panel, 1, 0);
+    lv_obj_remove_flag(s_vol_panel, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_set_flex_flow(s_vol_panel, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_vol_panel, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(s_vol_panel, 6, 0);
+    lv_obj_set_style_pad_ver(s_vol_panel, 0, 0);
+
+    /* Vol Down [-] */
+    lv_obj_t *btn_down = lv_obj_create(s_vol_panel);
+    lv_obj_remove_style_all(btn_down);
+    lv_obj_set_size(btn_down, 36, 36);
+    lv_obj_set_style_radius(btn_down, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(btn_down, lv_color_hex(0x2d2454), 0);
+    lv_obj_set_style_bg_opa(btn_down, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(btn_down, lv_color_hex(0x5a4896), LV_STATE_PRESSED);
+    lv_obj_remove_flag(btn_down, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_ext_click_area(btn_down, 10);
+    lv_obj_add_event_cb(btn_down, on_vol_down_click, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *l_minus = make_label(btn_down, &lv_font_montserrat_20, 0xffffff);
+    lv_label_set_text(l_minus, "-");
+    lv_obj_center(l_minus);
+
+    /* Volume label [ 65% ] */
+    s_vol_lbl = make_label(s_vol_panel, MUSE_ZH_FONT(&lv_font_montserrat_16), 0xf2efff);
+    lv_obj_add_flag(s_vol_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(s_vol_lbl, 10);
+    lv_obj_add_event_cb(s_vol_lbl, on_vol_lbl_click, LV_EVENT_CLICKED, NULL);
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d%%", muse_settings_volume());
+    lv_label_set_text(s_vol_lbl, buf);
+
+    /* Vol Up [+] */
+    lv_obj_t *btn_up = lv_obj_create(s_vol_panel);
+    lv_obj_remove_style_all(btn_up);
+    lv_obj_set_size(btn_up, 36, 36);
+    lv_obj_set_style_radius(btn_up, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(btn_up, lv_color_hex(0x2d2454), 0);
+    lv_obj_set_style_bg_opa(btn_up, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(btn_up, lv_color_hex(0x5a4896), LV_STATE_PRESSED);
+    lv_obj_remove_flag(btn_up, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_ext_click_area(btn_up, 10);
+    lv_obj_add_event_cb(btn_up, on_vol_up_click, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *l_plus = make_label(btn_up, &lv_font_montserrat_20, 0xffffff);
+    lv_label_set_text(l_plus, "+");
+    lv_obj_center(l_plus);
+
+    lv_obj_align(s_vol_panel, LV_ALIGN_TOP_RIGHT, -20, 16);
+}
+
+static lv_obj_t *s_mode_panel;
+static lv_obj_t *s_mode_lbl;
+
+static void update_mode_label(void)
+{
+    if (!s_mode_lbl || !s_mode_panel) return;
+    const char *m = muse_jarvis_get_mode();
+    if (!strcmp(m, "raw")) {
+        lv_label_set_text(s_mode_lbl, "极速原字");
+        lv_obj_set_style_bg_color(s_mode_panel, lv_color_hex(0x132a38), 0);
+        lv_obj_set_style_border_color(s_mode_panel, lv_color_hex(0x2d6b94), 0);
+    } else if (!strcmp(m, "polish")) {
+        lv_label_set_text(s_mode_lbl, MUSE_ZH("AI润色", "智能润色"));
+        lv_obj_set_style_bg_color(s_mode_panel, lv_color_hex(0x351d38), 0);
+        lv_obj_set_style_border_color(s_mode_panel, lv_color_hex(0x823b8c), 0);
+    } else if (!strcmp(m, "dialog")) {
+        lv_label_set_text(s_mode_lbl, "智能问答");
+        lv_obj_set_style_bg_color(s_mode_panel, lv_color_hex(0x332612), 0);
+        lv_obj_set_style_border_color(s_mode_panel, lv_color_hex(0x7c5d24), 0);
+    } else {
+        lv_label_set_text(s_mode_lbl, "智能分流");
+        lv_obj_set_style_bg_color(s_mode_panel, lv_color_hex(0x132d24), 0);
+        lv_obj_set_style_border_color(s_mode_panel, lv_color_hex(0x286d52), 0);
+    }
+}
+
+void muse_ui_refresh_mode(void)
+{
+    if (!muse_board || !s_mode_lbl) return;
+    if (muse_board->display_lock(-1)) {
+        update_mode_label();
+        muse_board->display_unlock();
+    }
+}
+
+#if LV_USE_MSGBOX
+static void on_weather_source_deleted(lv_event_t *e)
+{
+    (void)e;
+    s_idle_source_dialog = NULL;
+}
+
+static void on_weather_source_click(lv_event_t *e)
+{
+    (void)e;
+    if (!s_idle_source_credit[0] || s_idle_source_dialog) return;
+    lv_obj_t *box = lv_msgbox_create(NULL);
+    if (!box) return;
+    s_idle_source_dialog = box;
+    lv_obj_add_event_cb(box, on_weather_source_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_set_width(box, 440);
+    lv_obj_set_style_bg_color(box, lv_color_hex(0x111d2b), 0);
+    lv_obj_t *title = lv_msgbox_add_title(box, "天气来源");
+    lv_obj_set_style_text_font(title, &muse_font_cjk_16, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(0xe2edf7), 0);
+    lv_obj_t *credit = lv_msgbox_add_text(box, s_idle_source_credit);
+    lv_label_set_long_mode(credit, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_font(credit, &muse_font_cjk_16, 0);
+    lv_obj_set_style_text_color(credit, lv_color_hex(0xe2edf7), 0);
+    lv_msgbox_add_close_button(box);
+}
+#endif
+
+void muse_ui_idle_set(const char *line1, const char *line2)
+{
+    if (!muse_board || !s_idle_lbl) return;
+
+    char buf[192];  /* line2 may contain the separate Token provenance line */
+    if (!line1 || !line1[0]) {
+        buf[0] = 0;
+    } else if (line2 && line2[0]) {
+        snprintf(buf, sizeof(buf), "%s\n%s", line1, line2);
+    } else {
+        snprintf(buf, sizeof(buf), "%s", line1);
+    }
+    if (s_dashboard.enabled) snprintf(buf, sizeof(buf), "%s", line1 ? line1 : "");
+
+    if (!muse_board->display_lock(200)) {
+        ESP_LOGW(TAG_UI, "待机页没抢到显示锁 (lv_tick %lu)", (unsigned long)lv_tick_get());
+        return;
+    }
+    bool report_weather = false;
+    if (s_idle_independent && muse_dashboard_weather_detail(s_w, s_h)) {
+        const char *credit = muse_idle_split_weather_credit(buf);
+#if LV_USE_MSGBOX
+        if (s_idle_source_btn) {
+            strlcpy(s_idle_source_credit, credit ? credit : "", sizeof(s_idle_source_credit));
+            lv_obj_set_flag(s_idle_source_btn, LV_OBJ_FLAG_HIDDEN, !credit);
+            if (!credit && s_idle_source_dialog) lv_msgbox_close(s_idle_source_dialog);
+            report_weather = credit != NULL;
+        } else
+#endif
+        if (credit) {
+            /* Boards without an accessible attribution view keep the fallback. */
+            char *summary = strchr(buf, '\n') + 1;
+            strlcpy(summary, "天气见控制台", sizeof(buf) - (size_t)(summary - buf));
+        }
+    }
+    if (strcmp(buf, lv_label_get_text(s_idle_lbl)) != 0) {
+        lv_label_set_text(s_idle_lbl, buf);
+    }
+    if (s_idle_token_lbl && strcmp(line2 ? line2 : "", lv_label_get_text(s_idle_token_lbl))) {
+        lv_label_set_text(s_idle_token_lbl, line2 ? line2 : "");
+    }
+    if (report_weather) {
+        static bool reported;
+        if (!reported) {
+            ESP_LOGI(TAG_UI, "简洁天气已显示，来源已收起");
+            reported = true;
+        }
+    }
+    s_idle_text = buf[0] != 0;
+    muse_board->display_unlock();
+}
+
+static void on_mode_click(lv_event_t *e)
+{
+    (void)e;
+    muse_jarvis_toggle_mode();
+    update_mode_label();
+    muse_state_poke();
+}
+
+static void build_mode_control(lv_obj_t *face)
+{
+    if (s_small || !muse_board->touch) {
+        return;
+    }
+    s_mode_panel = lv_obj_create(face);
+    lv_obj_remove_style_all(s_mode_panel);
+    lv_obj_set_size(s_mode_panel, s_dashboard.enabled ? 124 : 130, 44);
+    lv_obj_set_style_radius(s_mode_panel, 22, 0);
+    lv_obj_set_style_bg_opa(s_mode_panel, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(s_mode_panel, 1, 0);
+    lv_obj_remove_flag(s_mode_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_mode_panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(s_mode_panel, 10);
+    lv_obj_add_event_cb(s_mode_panel, on_mode_click, LV_EVENT_CLICKED, NULL);
+
+    s_mode_lbl = make_label(s_mode_panel, &muse_font_cjk_16, 0xffffff);
+    lv_obj_center(s_mode_lbl);
+    lv_obj_align(s_mode_panel, LV_ALIGN_TOP_LEFT, s_dashboard.enabled ? 100 : 56, 16);
+    update_mode_label();
+}
+
+#ifdef MUSE_DANGO_SWITCH
+static lv_obj_t *s_avatar_panel;
+static lv_obj_t *s_avatar_label, *s_avatar_choices[2];
+
+static void on_avatar_choice(lv_event_t *e)
+{
+    const bool girl = (intptr_t)lv_event_get_user_data(e) != 0;
+    if (muse_settings_set_avatar_girl(girl) != ESP_OK) {
+        lv_label_set_text(s_avatar_label, "未保存");
+        return;
+    }
+    muse_pixel_set_avatar(girl);
+    lv_label_set_text(s_avatar_label, "形象");
+    for (int i = 0; i < 2; i++) {
+        lv_obj_set_state(s_avatar_choices[i], LV_STATE_CHECKED, i == girl);
+    }
+    invalidate_muse();
+}
+
+static void build_avatar_picker(lv_obj_t *face)
+{
+    if (!muse_board->touch || !s_dashboard.enabled) {
+        return;
+    }
+    /* Korvo keeps the face without settings tiles. Use the free space under
+     * the left dashboard cards, outside the centre PTT control. */
+    lv_obj_t *panel = s_avatar_panel = lv_obj_create(face);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, s_dashboard.tokens.w, 48);
+    lv_obj_align(panel, LV_ALIGN_BOTTOM_LEFT, s_dashboard.tokens.x, -18);
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(panel, 6, 0);
+    lv_obj_set_style_pad_column(panel, 6, 0);
+    lv_obj_set_style_radius(panel, 14, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(0x111d2b), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    s_avatar_label = make_label(panel, &muse_font_cjk_16, 0xe2edf7);
+    lv_label_set_text(s_avatar_label, "形象");
+
+    const char *const names[] = { "男生", "女生" };
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *b = s_avatar_choices[i] = lv_button_create(panel);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_height(b, 42);
+        lv_obj_set_flex_grow(b, 1);
+        lv_obj_set_style_radius(b, 10, 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x263649), 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x4b3473), LV_STATE_CHECKED);
+        lv_obj_set_style_border_color(b, lv_color_hex(0xa77dff), LV_STATE_CHECKED);
+        lv_obj_set_style_border_width(b, 2, LV_STATE_CHECKED);
+        lv_obj_set_style_opa(b, LV_OPA_70, LV_STATE_PRESSED);
+        lv_obj_t *text = make_label(b, &muse_font_cjk_16, 0xf2efff);
+        lv_label_set_text(text, names[i]);
+        lv_obj_center(text);
+        lv_obj_set_state(b, LV_STATE_CHECKED, i == muse_settings_avatar_girl());
+        lv_obj_add_event_cb(b, on_avatar_choice, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+}
+#endif
+
+static lv_obj_t *s_touch_ptt_btn = NULL;
+static lv_obj_t *s_touch_ptt_lbl = NULL;
+static bool s_touch_ptt_pressed = false;
+
+static void update_touch_ptt_visual(bool active)
+{
+    if (!s_touch_ptt_btn || !s_touch_ptt_lbl) return;
+    if (muse_recorder_owns_audio()) {
+        lv_label_set_text(s_touch_ptt_lbl, "点一下 标记重点");
+        lv_obj_set_style_bg_color(s_touch_ptt_btn, lv_color_hex(0x4a3010), 0);
+        lv_obj_set_style_border_color(s_touch_ptt_btn, lv_color_hex(0xf2b84a), 0);
+        lv_obj_set_style_text_color(s_touch_ptt_lbl, lv_color_hex(0xffd58a), 0);
+        lv_obj_center(s_touch_ptt_lbl);
+        return;
+    }
+    if (active) {
+        lv_label_set_text(s_touch_ptt_lbl, "● 短录音 松手发送");
+        lv_obj_set_style_bg_color(s_touch_ptt_btn, lv_color_hex(0x3a141c), 0);
+        lv_obj_set_style_border_color(s_touch_ptt_btn, lv_color_hex(0xff3b30), 0);
+        lv_obj_set_style_text_color(s_touch_ptt_lbl, lv_color_hex(0xff6b6b), 0);
+    } else {
+        lv_label_set_text(s_touch_ptt_lbl, "短语音 按住说话");
+        lv_obj_set_style_bg_color(s_touch_ptt_btn, lv_color_hex(0x0e2233), 0);
+        lv_obj_set_style_border_color(s_touch_ptt_btn, lv_color_hex(0x1976d2), 0);
+        lv_obj_set_style_text_color(s_touch_ptt_lbl, lv_color_hex(0xffffff), 0);
+    }
+    lv_obj_center(s_touch_ptt_lbl);
+}
+
+static void on_touch_ptt_event(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        if (muse_recorder_owns_audio()) {
+            muse_recorder_request(MUSE_REC_MARK, "重点");
+            muse_state_poke();
+            return;
+        }
+        s_touch_ptt_pressed = true;
+        ESP_LOGI(TAG, "Touch PTT Pressed -> MUSE_PTT_DOWN");
+        update_touch_ptt_visual(true);
+        muse_input_post_ptt(MUSE_PTT_DOWN);
+        muse_state_poke();
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (s_touch_ptt_pressed) {
+            s_touch_ptt_pressed = false;
+            ESP_LOGI(TAG, "Touch PTT Released (%d) -> MUSE_PTT_UP", (int)code);
+            update_touch_ptt_visual(false);
+            muse_input_post_ptt(MUSE_PTT_UP);
+            muse_state_poke();
+        }
+    }
+}
+
+static void build_touch_ptt_button(lv_obj_t *face)
+{
+    if (s_small || !muse_board->touch) {
+        return;
+    }
+    s_touch_ptt_btn = lv_obj_create(face);
+    lv_obj_remove_style_all(s_touch_ptt_btn);
+    lv_obj_set_size(s_touch_ptt_btn, 220, 42);
+    lv_obj_set_style_radius(s_touch_ptt_btn, 21, 0);
+    lv_obj_set_style_bg_opa(s_touch_ptt_btn, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(s_touch_ptt_btn, 2, 0);
+    lv_obj_remove_flag(s_touch_ptt_btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_touch_ptt_btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(s_touch_ptt_btn, 10);
+
+    lv_obj_add_event_cb(s_touch_ptt_btn, on_touch_ptt_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_touch_ptt_btn, on_touch_ptt_event, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_touch_ptt_btn, on_touch_ptt_event, LV_EVENT_PRESS_LOST, NULL);
+
+    s_touch_ptt_lbl = make_label(s_touch_ptt_btn, &muse_font_cjk_16, 0xffffff);
+    update_touch_ptt_visual(false);
+
+    lv_obj_align(s_touch_ptt_btn, LV_ALIGN_BOTTOM_MID, 0, s_dashboard.enabled ? -16 : -8);
+    lv_obj_move_foreground(s_touch_ptt_btn);
 }
 
 /* Upper left by the status icons, where a thumb finds it without covering the reply. */
@@ -557,6 +1000,9 @@ static void move_muse_t(void *obj, int32_t t)
 /* Eases Muse to `px` centred at `y`, from wherever it is now. */
 static void move_muse(int px, int y)
 {
+    if ((int)s_muse_src.header.w == px && s_muse_y == y) {
+        return;
+    }
     s_from_px = s_muse_src.header.w;
     s_from_y = s_muse_y;
     s_to_px = px;
@@ -588,8 +1034,8 @@ static void set_answer(int which)
             lv_obj_add_flag(l->hides[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
-    if (!muse_board->round) {
-        lv_obj_set_flag(s_ring, LV_OBJ_FLAG_HIDDEN, l != NULL);   /* the reply runs past a rectangle's ring */
+    if (!muse_board->round && s_small) {
+        lv_obj_set_flag(s_ring, LV_OBJ_FLAG_HIDDEN, l != NULL);   /* only small screens hide the ring */
     }
     if (l) {
         lv_obj_set_size(s_reply_lbl, l->w, l->h);
@@ -665,51 +1111,69 @@ static void build_answer(lv_obj_t *face, int ring_in)
         int d = ring_in - spk_r - 4;   /* just inside the ring, even when swollen */
         spk_x = -(int)sqrtf((float)(d * d - spk_y * spk_y));
     }
-    const lv_font_t *font = &lv_font_unscii_16;
+    const lv_font_t *font = &muse_font_cjk_16;
     int cw = lv_font_get_glyph_width(font, 'M', ' ');
     int pitch = lv_font_get_line_height(font) + CAPTION_LINE_SPACE;
 
-    answer_layout_t *l = &s_answers[ANSWER_HEARD];
-    int cell = s_canvas_px / MUSE_PX_W - 1;
-    cell = cell > MINI_CELL_PX ? cell : MINI_CELL_PX;
-    l->px = MUSE_PX_W * cell;
-    l->y = s_big_y;
-    l->align = LV_TEXT_ALIGN_CENTER;
-    int h = 3 * pitch - CAPTION_LINE_SPACE;
-    int art_bottom = l->y + l->px / 2 - ART_BLANK_ROWS * cell;
-    set_reply_box(l, CAPTION_W / cw, 3, reply_bottom(CAPTION_W, ring_in) - h, cw, pitch);
-    for (int c = 24; c > l->cols; c--) {   /* wider if it still clears Muse */
-        int top = reply_bottom(c * cw, ring_in) - h;
-        if (top >= art_bottom + 6 && fits_across(c * cw, top, ring_in)) {
-            set_reply_box(l, c, 3, top, cw, pitch);
-            break;
+    if (!s_small) {
+        /*
+         * Large desktop screen (like Korvo-1 800x480):
+         * Muse NEVER shrinks, ring NEVER hides, avatar stays centred at (0, s_big_y).
+         * Captions / replies are cleanly centred in the space between Muse and the touch PTT button.
+         */
+        int cap_h = 2 * lv_font_get_line_height(&muse_font_cjk_16) + CAPTION_LINE_SPACE;
+        int cap_bottom = s_dashboard.enabled ? s_h / 2 - 76 : 179;
+        int cap_top = cap_bottom - cap_h;
+        for (int i = 0; i < 2; i++) {
+            answer_layout_t *la = &s_answers[i];
+            la->px = s_canvas_px;
+            la->y = s_big_y;
+            la->align = LV_TEXT_ALIGN_CENTER;
+            set_reply_box(la, CAPTION_W / cw, 2, cap_top, cw, pitch);
         }
-    }
-    if (l->top < art_bottom + 6) {
-        l->y -= art_bottom + 6 - l->top;   /* no room under Muse: it moves up */
-    }
+    } else {
+        answer_layout_t *l = &s_answers[ANSWER_HEARD];
+        int cell = s_canvas_px / MUSE_PX_W - 1;
+        cell = cell > MINI_CELL_PX ? cell : MINI_CELL_PX;
+        l->px = MUSE_PX_W * cell;
+        l->y = s_big_y;
+        l->align = LV_TEXT_ALIGN_CENTER;
+        int h = 3 * pitch - CAPTION_LINE_SPACE;
+        int art_bottom = l->y + l->px / 2 - ART_BLANK_ROWS * cell;
+        set_reply_box(l, CAPTION_W / cw, 3, reply_bottom(CAPTION_W, ring_in) - h, cw, pitch);
+        for (int c = 24; c > l->cols; c--) {   /* wider if it still clears Muse */
+            int top = reply_bottom(c * cw, ring_in) - h;
+            if (top >= art_bottom + 6 && fits_across(c * cw, top, ring_in)) {
+                set_reply_box(l, c, 3, top, cw, pitch);
+                break;
+            }
+        }
+        if (l->top < art_bottom + 6) {
+            l->y -= art_bottom + 6 - l->top;   /* no room under Muse: it moves up */
+        }
 
-    l = &s_answers[ANSWER_READ];
-    int status_bottom = 20 + s_dy + 16 - s_h / 2;
-    l->px = MUSE_PX_W * MINI_CELL_PX;
-    l->y = status_bottom + 2 + l->px / 2;   /* its sparkles clear of the status line */
-    l->align = LV_TEXT_ALIGN_LEFT;
-    art_bottom = l->y + l->px / 2 - ART_BLANK_ROWS * MINI_CELL_PX;
-    int top = (art_bottom > spk_y + spk_r ? art_bottom : spk_y + spk_r) + 8;
-    set_reply_box(l, 16, 2, top, cw, pitch);
-    /* The widest page isn't the biggest: a round screen narrows towards the bottom. */
-    for (int c = 12; c <= 24 && fits_across(c * cw, top, ring_in); c++) {
-        int n = (reply_bottom(c * cw, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
-        /* A third of the caption spare for characters wider than a byte. */
-        while ((c + 1) * n > MUSE_CAPTION_MAX * 2 / 3) {
-            n--;
-        }
-        if (c * n > l->cols * l->lines) {
-            set_reply_box(l, c, n, top, cw, pitch);
+        l = &s_answers[ANSWER_READ];
+        int status_bottom = 20 + s_dy + 16 - s_h / 2;
+        l->px = MUSE_PX_W * MINI_CELL_PX;
+        l->y = status_bottom + 2 + l->px / 2;   /* its sparkles clear of the status line */
+        l->align = LV_TEXT_ALIGN_LEFT;
+        art_bottom = l->y + l->px / 2 - ART_BLANK_ROWS * MINI_CELL_PX;
+        int top = (art_bottom > spk_y + spk_r ? art_bottom : spk_y + spk_r) + 8;
+        set_reply_box(l, 16, 2, top, cw, pitch);
+        /* The widest page isn't the biggest: a round screen narrows towards the bottom. */
+        for (int c = 12; c <= 24 && fits_across(c * cw, top, ring_in); c++) {
+            int n = (reply_bottom(c * cw, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
+            /* A third of the caption spare for characters wider than a byte. */
+            while ((c + 1) * n > MUSE_CAPTION_MAX * 2 / 3) {
+                n--;
+            }
+            if (c * n > l->cols * l->lines) {
+                set_reply_box(l, c, n, top, cw, pitch);
+            }
         }
     }
     ESP_LOGI(TAG, "reply pages: %d x %d heard, %d x %d read", s_answers[ANSWER_HEARD].cols,
-             s_answers[ANSWER_HEARD].lines, l->cols, l->lines);
+             s_answers[ANSWER_HEARD].lines, s_answers[ANSWER_READ].cols, s_answers[ANSWER_READ].lines);
 
     s_reply_lbl = make_label(face, font, COLOR_CAPTION);
     lv_obj_set_style_text_line_space(s_reply_lbl, CAPTION_LINE_SPACE, 0);
@@ -720,14 +1184,20 @@ static void build_answer(lv_obj_t *face, int ring_in)
 
     if (muse_board->touch) {
         build_speaker(face, spk_x, spk_y);
+        build_volume_control(face);
+        build_mode_control(face);
+        build_touch_ptt_button(face);
+        muse_recorder_ui_build(face);
     }
 
-    /* Out of the way while a page is up: the mode name, where Muse was. */
-    lv_obj_update_layout(face);
-    s_answers[ANSWER_READ].hides[0] = s_state_lbl;
-    s_answers[ANSWER_READ].hides[1] = s_name_lbl;   /* the reply takes the top too */
-    add_hides(&s_answers[ANSWER_READ], 2);
-    add_hides(&s_answers[ANSWER_HEARD], 0);
+    if (s_small) {
+        /* Out of the way while a page is up: the mode name, where Muse was. */
+        lv_obj_update_layout(face);
+        s_answers[ANSWER_READ].hides[0] = s_state_lbl;
+        s_answers[ANSWER_READ].hides[1] = s_name_lbl;   /* the reply takes the top too */
+        add_hides(&s_answers[ANSWER_READ], 2);
+        add_hides(&s_answers[ANSWER_HEARD], 0);
+    }
 }
 
 /*
@@ -768,6 +1238,27 @@ static void on_ring_draw(lv_event_t *e)
     layer->_clip_area = clip;
 }
 
+static lv_obj_t *dashboard_card(lv_obj_t *face, const muse_dashboard_rect_t *r, const char *title)
+{
+    lv_obj_t *card = lv_obj_create(face);
+    lv_obj_remove_style_all(card);
+    lv_obj_set_pos(card, r->x, r->y);
+    lv_obj_set_size(card, r->w, r->h);
+    lv_obj_set_style_radius(card, 16, 0);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x111d2b), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x263c52), 0);
+    lv_obj_set_style_pad_all(card, 0, 0);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *heading = make_label(card, &muse_font_cjk_16, 0x91a8bd);
+    lv_label_set_text(heading, title);
+    lv_obj_set_pos(heading, 12, 12);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_HIDDEN);
+    return card;
+}
+
 static void build_screen(void)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -776,23 +1267,24 @@ static void build_screen(void)
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *face = scr;
-    if (muse_board->touch) {
-        /* Swipe left from Muse for settings. */
+    if (muse_board->touch && s_small) {
+        /* Tileview locked to face tile: only on small smartwatch screens */
         s_tv = lv_tileview_create(scr);
         lv_obj_set_style_bg_color(s_tv, lv_color_black(), 0);
         lv_obj_set_style_bg_opa(s_tv, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_scrollbar_mode(s_tv, LV_SCROLLBAR_MODE_OFF);
-        s_face = lv_tileview_add_tile(s_tv, 0, 0, LV_DIR_RIGHT);
-        /* It never scrolls, but LVGL would size its scrollbars from all its
-         * children every time it draws any part of it. */
+        s_face = lv_tileview_add_tile(s_tv, 0, 0, LV_DIR_NONE);
+        lv_obj_remove_flag(s_face, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_scrollbar_mode(s_face, LV_SCROLLBAR_MODE_OFF);
-        s_settings = lv_tileview_add_tile(s_tv, 1, 0, LV_DIR_LEFT);
+        s_settings = lv_tileview_add_tile(s_tv, 1, 0, LV_DIR_NONE);
+        lv_obj_remove_flag(s_settings, LV_OBJ_FLAG_SCROLLABLE);
         face = s_face;
     }
 
     if (!s_small) {
         /* Progress ring around the bezel. */
-        int d = (s_w < s_h ? s_w : s_h) - 8;
+        int d = s_dashboard.enabled ? s_dashboard.ring_px : (s_w < s_h ? s_w : s_h) - 8;
         s_ring = lv_arc_create(face);
         lv_obj_set_size(s_ring, d, d);
         lv_obj_center(s_ring);
@@ -802,9 +1294,9 @@ static void build_screen(void)
         lv_arc_set_value(s_ring, 0);
         lv_obj_remove_style(s_ring, NULL, LV_PART_KNOB);
         lv_obj_remove_flag(s_ring, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_arc_width(s_ring, 6, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(s_ring, s_dashboard.enabled ? 3 : 6, LV_PART_MAIN);
         lv_obj_set_style_arc_color(s_ring, lv_color_hex(COLOR_RING_BG), LV_PART_MAIN);
-        lv_obj_set_style_arc_width(s_ring, 6, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_width(s_ring, s_dashboard.enabled ? 4 : 6, LV_PART_INDICATOR);
         lv_obj_set_style_arc_rounded(s_ring, false, LV_PART_INDICATOR);
         lv_obj_add_event_cb(s_ring, on_ring_draw, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
     }
@@ -817,6 +1309,7 @@ static void build_screen(void)
     int ring_in = (s_w < s_h ? s_w : s_h) / 2 - 10;   /* the ring's inner edge */
     int cap_h = 2 * lv_font_get_line_height(&lv_font_unscii_16) + CAPTION_LINE_SPACE;
     int cap_bottom = 179;                              /* a 466 px circle's; fine for rectangles */
+    if (s_dashboard.enabled) cap_bottom = s_h / 2 - 76; /* clear of the bottom PTT hit area */
     if (muse_board->round) {
         cap_bottom = (int)sqrtf((float)(ring_in * ring_in - CAPTION_W * CAPTION_W / 4)) - 3;
     }
@@ -850,11 +1343,11 @@ static void build_screen(void)
     lv_obj_align(status, LV_ALIGN_TOP_MID, 0, s_small ? 1 : 20 + s_dy);
     s_wifi_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
     s_ble_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
-    s_power_lbl = make_label(status, &lv_font_unscii_8, COLOR_DIM);
+    s_power_lbl = make_label(status, MUSE_ZH_FONT(&lv_font_unscii_8), COLOR_DIM);
 
     /* The compact layout leaves the state to the avatar and the caption,
      * unless the screen is tall enough to fit it in small type above Muse. */
-    s_state_lbl = make_label(face, s_small ? &lv_font_unscii_8 : &lv_font_unscii_16, 0xffffff);
+    s_state_lbl = make_label(face, MUSE_ZH_FONT(s_small ? &lv_font_unscii_8 : &lv_font_unscii_16), 0xffffff);
     lv_obj_set_style_text_letter_space(s_state_lbl, s_small ? 1 : 2, 0);
     lv_obj_align(s_state_lbl, LV_ALIGN_TOP_MID, 0, s_small ? 22 : 40 + s_dy);
     lv_obj_set_flag(s_state_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
@@ -869,7 +1362,15 @@ static void build_screen(void)
      * these rows, so there's nowhere to put this without covering the face. */
     lv_obj_set_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
 
-    s_caption_lbl = make_label(face, font_pick(&lv_font_unscii_16, &lv_font_unscii_8), COLOR_CAPTION);
+    s_caption_lbl = make_label(face, &muse_font_cjk_16, COLOR_CAPTION);
+
+    /* 窄屏仍与字幕共用；宽屏的日期 / Token / 来源不被错误字幕挤掉。 */
+    s_idle_lbl = make_label(face, &muse_font_cjk_16, COLOR_CAPTION);
+    lv_obj_set_style_text_align(s_idle_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(s_idle_lbl, CAPTION_LINE_SPACE, 0);
+    lv_label_set_long_mode(s_idle_lbl, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_add_flag(s_idle_lbl, LV_OBJ_FLAG_HIDDEN);
+
     if (s_small) {
         /* Two lines over the bottom of the face, on a dark band so they stay
          * legible. A tall screen has room to keep them above the mic icon. */
@@ -881,6 +1382,12 @@ static void build_screen(void)
         lv_label_set_long_mode(s_caption_lbl, LV_LABEL_LONG_MODE_DOTS);
         /* Touch screens need the caption above the navigation dots too. */
         lv_obj_align(s_caption_lbl, LV_ALIGN_BOTTOM_MID, 0, (s_tall || s_tv) ? -30 : -3);
+
+        /* 同样的位置和黑底，待机页在窄屏上也读得清。 */
+        lv_obj_set_size(s_idle_lbl, s_w, 2 * lv_font_get_line_height(&muse_font_cjk_16) + 2);
+        lv_obj_set_style_bg_color(s_idle_lbl, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(s_idle_lbl, LV_OPA_70, 0);
+        lv_obj_align(s_idle_lbl, LV_ALIGN_BOTTOM_MID, 0, (s_tall || s_tv) ? -30 : -3);
 
         s_bar = lv_obj_create(face);
         lv_obj_remove_style_all(s_bar);
@@ -894,6 +1401,45 @@ static void build_screen(void)
     lv_obj_set_style_text_line_space(s_caption_lbl, CAPTION_LINE_SPACE, 0);
     lv_label_set_long_mode(s_caption_lbl, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_align(s_caption_lbl, LV_ALIGN_CENTER, 0, cap_top + cap_h / 2);
+
+    muse_idle_layout_t idle_layout = muse_idle_layout(s_w, s_h);
+    s_idle_independent = idle_layout.independent && !muse_board->round;
+    if (s_idle_independent) {
+        s_idle_card = dashboard_card(face, &s_dashboard.weather, "天气 / 时钟");
+        lv_obj_set_parent(s_idle_lbl, s_idle_card);
+        lv_obj_set_size(s_idle_lbl, idle_layout.width,
+                        idle_layout.lines * lv_font_get_line_height(&muse_font_cjk_16)
+                        + (idle_layout.lines - 1) * 4);
+        lv_obj_set_style_text_align(s_idle_lbl, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_text_color(s_idle_lbl, lv_color_hex(0xe2edf7), 0);
+        lv_obj_set_style_text_line_space(s_idle_lbl, 4, 0);
+        lv_obj_set_pos(s_idle_lbl, 12, 40);
+#if LV_USE_MSGBOX
+        if (muse_board->touch && muse_dashboard_weather_detail(s_w, s_h)) {
+            s_idle_source_btn = lv_button_create(s_idle_card);
+            lv_obj_set_size(s_idle_source_btn, 34, 30);
+            lv_obj_align(s_idle_source_btn, LV_ALIGN_TOP_RIGHT, -5, 5);
+            lv_obj_set_style_radius(s_idle_source_btn, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(s_idle_source_btn, lv_color_hex(0x263c52), 0);
+            lv_obj_t *symbol = make_label(s_idle_source_btn, &muse_font_cjk_16, 0xe2edf7);
+            lv_label_set_text(symbol, "i");
+            lv_obj_center(symbol);
+            lv_obj_add_event_cb(s_idle_source_btn, on_weather_source_click, LV_EVENT_CLICKED, NULL);
+            lv_obj_add_flag(s_idle_source_btn, LV_OBJ_FLAG_HIDDEN);
+        }
+#endif
+        s_idle_token_card = dashboard_card(face, &s_dashboard.tokens, MUSE_ZH("Token 用量", "词元用量"));
+        s_idle_token_lbl = make_label(s_idle_token_card, &muse_font_cjk_16, 0xe2edf7);
+        lv_obj_set_pos(s_idle_token_lbl, 12, 36);
+        lv_obj_set_size(s_idle_token_lbl, s_dashboard.tokens.w - 24, s_dashboard.tokens.h - 96);
+        lv_obj_set_style_text_line_space(s_idle_token_lbl, 4, 0);
+        lv_label_set_long_mode(s_idle_token_lbl, LV_LABEL_LONG_MODE_DOTS);
+        lv_label_set_text(s_idle_token_lbl, "");
+    } else {
+        lv_obj_set_size(s_idle_lbl, CAPTION_W,
+                        2 * lv_font_get_line_height(&muse_font_cjk_16) + CAPTION_LINE_SPACE);
+        lv_obj_align(s_idle_lbl, LV_ALIGN_CENTER, 0, cap_top + cap_h / 2);
+    }
 
     /* Chunky level meter. */
     int span = METER_SEGS * (METER_SEG_PX + METER_GAP_PX) - METER_GAP_PX;
@@ -910,6 +1456,17 @@ static void build_screen(void)
     }
 
     build_answer(face, ring_in);
+#ifdef MUSE_DANGO_SWITCH
+    build_avatar_picker(face);
+#endif
+
+#ifdef CONFIG_MUSE_HATCH
+    /* Token usage: a chip beside the ring opens its own page, built last so it
+     * covers everything else on the face. Only large touch screens have room. */
+    if (!s_small && muse_board->touch) {
+        muse_token_ui_build(face);
+    }
+#endif
 }
 
 
@@ -984,10 +1541,211 @@ static void on_camera_hint_clicked(lv_event_t *e)
 }
 #endif
 
+/* 双击面部空白处静音 / 恢复；按在说话键上的点击留给「按住说话」。 */
+#define DOUBLE_TAP_MS 380
+static uint32_t s_last_tap_ms;
+static int s_idle_swipe = 0;   /* 待机页的上/下滑请求，被 idle_status 取走 */
+
 static void on_any_press(lv_event_t *e)
 {
     (void)e;
     muse_state_poke();
+
+    lv_obj_t *hit = lv_indev_get_active_obj();
+    if (muse_recorder_ui_hit(hit)) { s_last_tap_ms = 0; return; }
+#ifdef MUSE_DANGO_SWITCH
+    lv_obj_t *parent = hit ? lv_obj_get_parent(hit) : NULL;
+    if (s_avatar_panel && (hit == s_avatar_panel || parent == s_avatar_panel ||
+                          (parent && lv_obj_get_parent(parent) == s_avatar_panel))) {
+        s_last_tap_ms = 0;
+        return;
+    }
+#endif
+    if (hit && s_touch_ptt_btn && (hit == s_touch_ptt_btn || lv_obj_get_parent(hit) == s_touch_ptt_btn)) {
+        s_last_tap_ms = 0;
+        return;
+    }
+
+    uint32_t now = lv_tick_get();
+    if (s_last_tap_ms && (now - s_last_tap_ms) < DOUBLE_TAP_MS) {
+        s_last_tap_ms = 0;
+        ESP_LOGI(TAG, "双击：静音开关");
+        mute_toggle();
+        return;
+    }
+    s_last_tap_ms = now ? now : 1;
+}
+
+/* 上/下滑翻待机页；左右滑仍然交给 tileview 切设置页。 */
+static void on_any_gesture(lv_event_t *e)
+{
+    (void)e;
+    lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
+    if (dir == LV_DIR_TOP) {
+        s_idle_swipe++;
+    } else if (dir == LV_DIR_BOTTOM) {
+        s_idle_swipe--;
+    } else {
+        return;
+    }
+    ESP_LOGI(TAG, "待机页手势：%s", dir == LV_DIR_TOP ? "上滑" : "下滑");
+}
+
+/*
+ * 板凳自检：把触摸的读数换成一串写好的点，双击、上/下滑和按住说话就能在
+ * 没人摸屏的时候跑一遍（`>gesture=tap|up|down|ptt|pttlong`）。只换 LVGL 拿到
+ * 点的那一步，图片、真触摸都照旧；点用完就落回真读数，不会留下按住的点。
+ * `watch` 把真手指的坐标打一行，`log` 把最近八次按下的坐标倒出来，
+ * 用来定面板的方向和镜像（不用守着串口等手指）。
+ */
+#define BENCH_PTS_MAX 64
+typedef struct {
+    int16_t x, y;
+    bool pressed;
+} bench_pt_t;
+static bench_pt_t s_bench[BENCH_PTS_MAX];
+static int s_bench_n;
+static volatile int s_bench_at;
+static volatile bool s_bench_watch;
+static bool s_bench_logged_press;
+static lv_indev_read_cb_t s_bench_real;
+
+/* 真手指按过哪儿：最近几次按下的坐标留在内存里（不打印，不吵日志），
+ * `>gesture=log` 再倒出来。按一下底部说话键就是一次坐标已知的自检——
+ * 那键在 (400, 451)，倒出来不是这个数就说明方向或镜像不对。 */
+#define TOUCH_LOG_MAX 8
+typedef struct {
+    int16_t x, y;
+    bool fake;
+} touch_log_t;
+static touch_log_t s_touch_log[TOUCH_LOG_MAX];
+static int s_touch_log_head;   /* 下一个写哪儿 */
+static int s_touch_log_total;  /* 一共记了多少次 */
+static bool s_touch_down;      /* 上一次读到的按下状态 */
+
+static void touch_log_add(int x, int y, bool fake)
+{
+    s_touch_log[s_touch_log_head] = (touch_log_t){(int16_t)x, (int16_t)y, fake};
+    s_touch_log_head = (s_touch_log_head + 1) % TOUCH_LOG_MAX;
+    if (s_touch_log_total < TOUCH_LOG_MAX) {
+        s_touch_log_total++;
+    }
+}
+
+static void bench_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    int at = s_bench_at;
+    if (at < s_bench_n) {
+        s_bench_at = at + 1;
+        data->point.x = s_bench[at].x;
+        data->point.y = s_bench[at].y;
+        data->state = s_bench[at].pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+        if (data->state == LV_INDEV_STATE_PRESSED && !s_touch_down) {
+            touch_log_add(data->point.x, data->point.y, true);
+        }
+        s_touch_down = data->state == LV_INDEV_STATE_PRESSED;
+        data->continue_reading = false;
+        return;
+    }
+    if (!s_bench_real) {
+        return;
+    }
+    s_bench_real(indev, data);
+    if (data->state == LV_INDEV_STATE_PRESSED && !s_touch_down) {
+        touch_log_add(data->point.x, data->point.y, false);
+    }
+    s_touch_down = data->state == LV_INDEV_STATE_PRESSED;
+    /* 真手指按下的时候把算出来的坐标打一行：方向对不对、x/y 有没有掉个儿，
+     * 摸四个角看日志就能定，不用猜。默认关着，`>gesture=watch` 开。 */
+    if (s_bench_watch) {
+        if (data->state == LV_INDEV_STATE_PRESSED && !s_bench_logged_press) {
+            s_bench_logged_press = true;
+            ESP_LOGI(TAG, "触摸坐标：(%d, %d)", (int)data->point.x, (int)data->point.y);
+        } else if (data->state == LV_INDEV_STATE_RELEASED) {
+            s_bench_logged_press = false;
+        }
+    }
+}
+
+void muse_ui_bench_touch(const char *what)
+{
+    if (what && !strcmp(what, "log")) {
+        /* 倒出最近按过的坐标：真手指按一下说话键就该是 (400, 451) 附近。 */
+        ESP_LOGI(TAG, "触摸日志：%d 次", s_touch_log_total);
+        int start = s_touch_log_total < TOUCH_LOG_MAX ? 0 : s_touch_log_head;
+        for (int i = 0; i < s_touch_log_total; i++) {
+            const touch_log_t *t = &s_touch_log[(start + i) % TOUCH_LOG_MAX];
+            ESP_LOGI(TAG, "  (%d, %d)%s", (int)t->x, (int)t->y, t->fake ? " 假点" : "");
+        }
+        return;
+    }
+    if (!what || !s_indev || !s_bench_real) {
+        return;
+    }
+    if (!strcmp(what, "watch")) {
+        s_bench_watch = !s_bench_watch;
+        ESP_LOGI(TAG, "触摸坐标日志：%s", s_bench_watch ? "开" : "关");
+        return;
+    }
+    if (!muse_board->display_lock(500)) {
+        ESP_LOGW(TAG, "假触摸：没抢到显示锁");
+        return;
+    }
+
+    /* 落在面部中间偏下：不在顶部两块面板上，也不在底部的说话键上。 */
+    int cx = s_w / 2;
+    int cy = s_h / 2;
+    int n = 0;
+    if (!strcmp(what, "tap")) {
+        /* 两次按下隔三帧（约 100 ms），落在 DOUBLE_TAP_MS 以内。 */
+        for (int rep = 0; rep < 2; rep++) {
+            s_bench[n++] = (bench_pt_t){(int16_t)cx, (int16_t)cy, true};
+            s_bench[n++] = (bench_pt_t){(int16_t)cx, (int16_t)cy, true};
+            s_bench[n++] = (bench_pt_t){(int16_t)cx, (int16_t)cy, false};
+        }
+    } else if (!strcmp(what, "up") || !strcmp(what, "down")) {
+        int y0 = what[0] == 'u' ? cy + 90 : cy - 90;
+        int y1 = what[0] == 'u' ? cy - 90 : cy + 90;
+        for (int i = 0; i <= 6; i++) {
+            s_bench[n++] = (bench_pt_t){(int16_t)cx, (int16_t)(y0 + (y1 - y0) * i / 6), true};
+        }
+        s_bench[n++] = (bench_pt_t){(int16_t)cx, (int16_t)y1, false};
+    } else if (!strcmp(what, "ptt") || !strcmp(what, "pttlong")) {
+        /* 底部那个说话键：短按只会被劝「HOLD LONGER」，长按才真开录（每帧一个点）。 */
+        bool long_hold = !strcmp(what, "pttlong");
+        int by = s_h - 8 - 21;                  /* 按键底边离屏底 8，高 42 */
+        for (int i = 0; i < (long_hold ? 45 : 6); i++) {
+            s_bench[n++] = (bench_pt_t){(int16_t)cx, (int16_t)by, true};
+        }
+        s_bench[n++] = (bench_pt_t){(int16_t)cx, (int16_t)by, false};
+#ifdef MUSE_DANGO_SWITCH
+    } else if (!strcmp(what, "avatar-boy") || !strcmp(what, "avatar-girl")) {
+        /* Use the real widget bounds and pass through LVGL hit testing. */
+        lv_obj_t *button = s_avatar_choices[!strcmp(what, "avatar-girl")];
+        if (!button || !lv_obj_is_visible(button)) {
+            muse_board->display_unlock();
+            ESP_LOGW(TAG, "假触摸：形象按钮不可见");
+            return;
+        }
+        lv_obj_update_layout(button);
+        lv_area_t rect;
+        lv_obj_get_coords(button, &rect);
+        int16_t x = (rect.x1 + rect.x2) / 2;
+        int16_t y = (rect.y1 + rect.y2) / 2;
+        s_bench[n++] = (bench_pt_t){x, y, true};
+        s_bench[n++] = (bench_pt_t){x, y, true};
+        s_bench[n++] = (bench_pt_t){x, y, false};
+#endif
+    } else {
+        muse_board->display_unlock();
+        ESP_LOGW(TAG, "假触摸：认不出 %s", what);
+        return;
+    }
+
+    s_bench_n = n;
+    s_bench_at = 0;
+    ESP_LOGI(TAG, "假触摸：%s（%d 个点）", what, n);
+    muse_board->display_unlock();
 }
 
 static void build_overlays(void)
@@ -1003,6 +1761,7 @@ static void build_overlays(void)
         lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(d, lv_color_hex(COLOR_DOT_OFF), 0);
         lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
         lv_obj_align(d, LV_ALIGN_BOTTOM_MID, i ? 8 : -8, -14);
         s_dots[i] = d;
     }
@@ -1023,8 +1782,8 @@ static void build_overlays(void)
     lv_obj_set_style_border_width(s_camera_hint, 2, 0);
     lv_obj_set_style_radius(s_camera_hint, 18, 0);
     lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_t *hint_text = lv_label_create(s_camera_hint);
-    lv_label_set_text(hint_text, "TAP TO TAKE PHOTO");
+    lv_obj_t *hint_text = make_label(s_camera_hint, MUSE_ZH_FONT(LV_FONT_DEFAULT), COLOR_LIT);
+    lv_label_set_text(hint_text, MUSE_ZH("TAP TO TAKE PHOTO", "轻触拍照"));
     lv_obj_center(hint_text);
     lv_obj_add_event_cb(s_camera_hint, on_camera_hint_clicked, LV_EVENT_CLICKED, NULL);
 #endif
@@ -1047,12 +1806,12 @@ static void build_overlays(void)
     lv_obj_set_style_border_width(s_pair, 2, 0);
     lv_obj_remove_flag(s_pair, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_pair, LV_OBJ_FLAG_HIDDEN);
-    s_pair_title = make_label(s_pair, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_LIT);
-    lv_label_set_text(s_pair_title, "Pairing code");
+    s_pair_title = make_label(s_pair, MUSE_ZH_FONT(font_pick(&lv_font_montserrat_20, FONT_COMPACT)), COLOR_LIT);
+    lv_label_set_text(s_pair_title, MUSE_ZH("Pairing code", "配对码"));
     s_pair_code = make_label(s_pair, font_pick(&lv_font_montserrat_28, &lv_font_montserrat_20), COLOR_ACCENT);
     lv_obj_set_style_text_letter_space(s_pair_code, s_small ? 2 : 6, 0);
-    s_pair_hint = make_label(s_pair, font_pick(&lv_font_montserrat_14, FONT_COMPACT), COLOR_DIM);
-    lv_label_set_text(s_pair_hint, s_small ? "Enter on phone" : "Enter it on your phone");
+    s_pair_hint = make_label(s_pair, MUSE_ZH_FONT(font_pick(&lv_font_montserrat_14, FONT_COMPACT)), COLOR_DIM);
+    lv_label_set_text(s_pair_hint, MUSE_ZH(s_small ? "Enter on phone" : "Enter it on your phone", "在手机上输入配对码"));
     /* Wraps: "bottom right button" is wider than the AIPI's card. */
     lv_obj_set_width(s_pair_hint, lv_pct(100));
     lv_label_set_long_mode(s_pair_hint, LV_LABEL_LONG_MODE_WRAP);
@@ -1069,6 +1828,11 @@ static void build_overlays(void)
 
     if (s_indev) {
         lv_indev_add_event_cb(s_indev, on_any_press, LV_EVENT_PRESSED, NULL);
+        lv_indev_add_event_cb(s_indev, on_any_gesture, LV_EVENT_GESTURE, NULL);
+        s_bench_real = lv_indev_get_read_cb(s_indev);
+        if (s_bench_real) {
+            lv_indev_set_read_cb(s_indev, bench_read);
+        }
     }
 }
 
@@ -1131,13 +1895,13 @@ static const char *idle_name(muse_wifi_state_t wifi)
         joined = true;
         return MODE_NAMES[MUSE_MODE_IDLE];
     case MUSE_WIFI_OFF:
-        return "WI-FI OFF";
+        return MUSE_ZH("WI-FI OFF", "无线网络已关闭");
     case MUSE_WIFI_NO_NETWORK:
-        return "SET UP WI-FI";
+        return MUSE_ZH("SET UP WI-FI", "请设置无线网络");
     case MUSE_WIFI_NOT_NEARBY:
-        return "NO WI-FI";   /* none of the saved networks is in range */
+        return MUSE_ZH("NO WI-FI", "附近没有已知网络");
     default:
-        return joined ? "RECONNECTING" : "CONNECTING";
+        return joined ? MUSE_ZH("RECONNECTING", "正在重连") : MUSE_ZH("CONNECTING", "正在连接");
     }
 }
 
@@ -1149,21 +1913,10 @@ static void update_chrome(float now)
     s_next_settings_tick = now + SETTINGS_TICK_S;
 
     if (s_tv) {
-        int page = lv_tileview_get_tile_active(s_tv) == s_settings;
-        bool subpage = muse_settings_ui_in_subpage();
-        bool swipe = !page || !subpage;
-        if (swipe != lv_obj_has_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE)) {
-            lv_obj_set_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE, swipe);
+        lv_obj_remove_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE);
+        if (lv_obj_get_scroll_x(s_tv) != 0) {
+            lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
         }
-        int shown = page * 2 + subpage;
-        if (shown != s_shown_page) {
-            for (int i = 0; i < 2; i++) {
-                lv_obj_set_style_bg_color(s_dots[i], lv_color_hex(i == page ? COLOR_ACCENT : COLOR_DOT_OFF), 0);
-                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN, page && subpage);
-            }
-            s_shown_page = shown;
-        }
-        muse_settings_ui_tick(lv_obj_get_scroll_x(s_tv) > 0);
     }
 
     /* Joining, the icon blinks: the compact layout has no state label. */
@@ -1211,14 +1964,17 @@ static void update_chrome(float now)
     if (b.passkey || confirm) {
         char code[24], hint[40];
         if (confirm) {
-            strlcpy(code, s_small ? "Press" : "Press button", sizeof(code));
-            snprintf(hint, sizeof(hint), s_small ? "%s button" : "Press the %s button", muse_board->talk_button);
+            strlcpy(code, MUSE_ZH(s_small ? "Press" : "Press button", "按键确认"), sizeof(code));
+            if (MUSE_SCREEN_ZH) strlcpy(hint, "按一下说话键确认配对", sizeof(hint));
+            else snprintf(hint, sizeof(hint), s_small ? "%s button" : "Press the %s button", muse_board->talk_button);
         } else {
             snprintf(code, sizeof(code), "%06lu", (unsigned long)b.passkey);
-            strlcpy(hint, s_small ? "Enter on phone" : "Enter it on your phone", sizeof(hint));
+            strlcpy(hint, MUSE_ZH(s_small ? "Enter on phone" : "Enter it on your phone", "在手机上输入配对码"), sizeof(hint));
         }
-        const char *title = confirm ? (s_small ? "Muse app" : "Pair with Muse app") : "Pairing code";
+        const char *title = confirm ? MUSE_ZH(s_small ? "Muse app" : "Pair with Muse app", "配对确认") : MUSE_ZH("Pairing code", "配对码");
         if (strcmp(code, lv_label_get_text(s_pair_code)) != 0) {
+            lv_obj_set_style_text_font(s_pair_code, confirm ? MUSE_ZH_FONT(font_pick(&lv_font_montserrat_28, &lv_font_montserrat_20))
+                                                          : font_pick(&lv_font_montserrat_28, &lv_font_montserrat_20), 0);
             lv_label_set_text(s_pair_code, code);
             lv_label_set_text(s_pair_title, title);
             lv_label_set_text(s_pair_hint, hint);
@@ -1237,6 +1993,20 @@ static void update_chrome(float now)
      * While a reply's layout is up it decides; that's only ever paired. */
     if (s_answer < 0 && paired == lv_obj_has_flag(s_mic_icon, LV_OBJ_FLAG_HIDDEN)) {
         lv_obj_set_flag(s_mic_icon, LV_OBJ_FLAG_HIDDEN, !paired);
+    }
+
+    int vol = muse_settings_volume();
+    if (s_vol_lbl && vol != s_shown_vol) {
+        s_shown_vol = vol;
+        if (vol == 0 || !muse_settings_speaker_on()) {
+            lv_label_set_text(s_vol_lbl, MUSE_ZH("MUTE", "静音"));
+            lv_obj_set_style_text_color(s_vol_lbl, lv_color_hex(0xff5c5c), 0);
+        } else {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%d%%", vol);
+            lv_label_set_text(s_vol_lbl, buf);
+            lv_obj_set_style_text_color(s_vol_lbl, lv_color_hex(0xf2efff), 0);
+        }
     }
 }
 
@@ -1279,13 +2049,13 @@ static void update_power(float now)
     muse_power_t p = muse_state_power();
     char buf[32];
     if (p.battery_pct < 0) {
-        strlcpy(buf, p.usb ? (s_small ? "USB" : "USB POWER") : "", sizeof(buf));
+        strlcpy(buf, p.usb ? MUSE_ZH(s_small ? "USB" : "USB POWER", "外接供电") : "", sizeof(buf));
     } else if (s_small) {
         snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? "+" : "", p.battery_pct);
     } else if (p.charging) {
-        snprintf(buf, sizeof(buf), "CHARGING %d%%", p.battery_pct);
+        snprintf(buf, sizeof(buf), MUSE_ZH("CHARGING %d%%", "充电中 %d%%"), p.battery_pct);
     } else {
-        snprintf(buf, sizeof(buf), "BATTERY %d%%", p.battery_pct);
+        snprintf(buf, sizeof(buf), MUSE_ZH("BATTERY %d%%", "电量 %d%%"), p.battery_pct);
     }
     if (strcmp(buf, lv_label_get_text(s_power_lbl)) != 0) {
         lv_label_set_text(s_power_lbl, buf);
@@ -1348,6 +2118,9 @@ static void update_status(muse_mode_t mode, float now)
     /* The mic's meter; a reply's page has the room while answering. */
     bool meter = mode == MUSE_MODE_LISTENING;
     set_meter_visible(meter);
+    if (s_touch_ptt_btn && !s_touch_ptt_pressed) {
+        update_touch_ptt_visual(meter);
+    }
     if (meter && !s_small) {
         int lit = (int)lroundf(s_level * METER_SEGS);
         if (lit != s_shown_lit || accent != s_shown_accent) {
@@ -1369,6 +2142,9 @@ static void update_status(muse_mode_t mode, float now)
     if (s_reply_lbl) {
         /* The speaker picks the layout, even mid-reply: the voice task pages to fit. */
         int layout = muse_settings_speaker_on() ? ANSWER_HEARD : ANSWER_READ;
+        if (!s_small) {
+            layout = ANSWER_HEARD;
+        }
         if (layout != s_page_for) {
             muse_state_set_page(s_answers[layout].cols, s_answers[layout].lines);
             s_page_for = layout;
@@ -1387,6 +2163,23 @@ static void update_status(muse_mode_t mode, float now)
         lv_obj_set_flag(lbl, LV_OBJ_FLAG_HIDDEN, !caption[0]);
         if (s_reply_lbl) {
             lv_obj_add_flag(answer >= 0 ? s_caption_lbl : s_reply_lbl, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (s_idle_lbl) {
+        /* Only separate wide-screen statistics can coexist with a caption. */
+        bool show = muse_idle_visible(s_idle_text, mode == MUSE_MODE_IDLE,
+                                      caption[0] != 0, s_idle_independent);
+        if (show != s_idle_shown) {
+            s_idle_shown = show;
+            ESP_LOGI(TAG_UI, "待机页%s (%dx%d @ %d,%d, independent=%d, caption=%d)", show ? "亮了" : "收了",
+                     lv_obj_get_width(s_idle_lbl), lv_obj_get_height(s_idle_lbl),
+                     lv_obj_get_x(s_idle_lbl), lv_obj_get_y(s_idle_lbl), s_idle_independent, caption[0] != 0);
+        }
+        lv_obj_set_flag(s_idle_lbl, LV_OBJ_FLAG_HIDDEN, !show);
+        if (s_idle_card) lv_obj_set_flag(s_idle_card, LV_OBJ_FLAG_HIDDEN, !show);
+        if (s_idle_token_card) {
+            lv_obj_set_flag(s_idle_token_card, LV_OBJ_FLAG_HIDDEN,
+                            !show || !lv_label_get_text(s_idle_token_lbl)[0]);
         }
     }
     update_power(now);
@@ -1444,6 +2237,12 @@ static void frame_tick(lv_timer_t *timer)
     muse_mode_t mode = muse_state_mode(&mode_t);
     float now = (float)esp_timer_get_time() / 1e6f;
 
+    static uint32_t s_tick_n;
+    ++s_tick_n;
+    if (s_tick_n <= 3 || (s_tick_n % 50) == 0) {
+        ESP_LOGD(TAG_UI, "ui tick %u mode %d", (unsigned)s_tick_n, (int)mode);
+    }
+
     if (mode != s_last_mode) {
         if (mode == MUSE_MODE_LISTENING) {
             image_hide_locked();
@@ -1462,6 +2261,11 @@ static void frame_tick(lv_timer_t *timer)
     if (s_image_dsc.data) {
         return;   /* the image covers the face */
     }
+#ifdef CONFIG_MUSE_HATCH
+    if (muse_token_ui_visible()) {
+        return;   /* the token page covers the face */
+    }
+#endif
     if (s_tv && lv_obj_get_scroll_x(s_tv) != 0) {
         /* Off screen, or sliding to or from settings: hold still so the
          * slide gets the whole frame time. */
@@ -1489,6 +2293,8 @@ esp_err_t muse_ui_start(void)
 {
     s_w = muse_board->width;
     s_h = muse_board->height;
+    s_dashboard = muse_dashboard_layout(s_w, s_h);
+    if (muse_board->round) s_dashboard.enabled = false;
     /* The full layout assumes room for the 466 px board's header and bottom
      * captions. Short landscape panels (BOX-3) need the compact layout too. */
     bool short_landscape = s_w > s_h && s_h < 320;
@@ -1512,6 +2318,7 @@ esp_err_t muse_ui_start(void)
         s_canvas_px = (MUSE_PX_W * 5 + 2 * s_dy) / MUSE_PX_W * MUSE_PX_W;
         s_dy = 0;
     }
+    if (s_dashboard.enabled) { s_canvas_px = s_dashboard.avatar_px; s_dy = 0; }
 
     lv_display_t *disp = muse_board->display_start(&s_indev);
     if (!disp) {
@@ -1521,6 +2328,9 @@ esp_err_t muse_ui_start(void)
 
     s_image_mutex = xSemaphoreCreateMutex();
     muse_board->display_lock(-1);
+#ifdef MUSE_DANGO_SWITCH
+    muse_pixel_set_avatar(muse_settings_avatar_girl());
+#endif
     build_screen();
     if (s_settings) {
         muse_settings_ui_build(s_settings);
@@ -1553,6 +2363,18 @@ void muse_ui_set_swipe_enabled(bool enabled)
     lv_obj_set_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE, enabled);
     s_shown_page = -1;
     s_next_settings_tick = 0;
+}
+
+void muse_ui_toggle_mute(void)
+{
+    mute_toggle();
+}
+
+int muse_ui_idle_swipe(void)
+{
+    int dir = s_idle_swipe;
+    s_idle_swipe = 0;
+    return dir;
 }
 
 void muse_ui_preview_brightness(int pct)

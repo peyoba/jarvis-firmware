@@ -86,6 +86,12 @@ void muse_hatch_turn_audio(const int16_t *pcm, size_t frames);
 void muse_hatch_turn_end(void);
 /* Abandons the turn (tap, or barge-in during the reply). */
 void muse_hatch_turn_cancel(void);
+/*
+ * Marks this turn as a voice note (录音豆) before muse_hatch_turn_end: sent
+ * somewhere that files notes, it is archived rather than answered. Cleared at
+ * the start of every turn.
+ */
+void muse_hatch_turn_note(bool note);
 
 typedef enum {
     MUSE_HATCH_EV_NONE,
@@ -141,6 +147,14 @@ void muse_hatch_console(const char *type, const char *text, const char *fields, 
     __attribute__((format(printf, 3, 4)));
 /* Undoes the escapes in a line typed at the console (\n \r \t \\) in place; returns the length. */
 size_t muse_hatch_unescape(char *s);
+
+/* Jarvis / 语音输入中枢打字模式接口 */
+const char *muse_jarvis_get_mode(void);
+void muse_jarvis_set_mode(const char *mode);
+void muse_jarvis_toggle_mode(void);
+
+/* 启动后台同步任务：拉取面板模式，并把板端切换上报给网关 */
+void muse_jarvis_mode_sync_start(void);
 
 #ifdef __cplusplus
 }

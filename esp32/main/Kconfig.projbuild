@@ -113,6 +113,18 @@ menu "ESP32 Device SDK"
             the classic ESP32) should disable this. The control API to the VM
             keeps working; the status turns green once the control session is up.
 
+    config HOMEHUB_BLE_AUTO_ADVERTISE
+        bool "Advertise over BLE while unpaired"
+        default y
+        help
+            Start the BLE setup server and advertise on boot while the device
+            is unpaired, so the Muse app can find it and pair. Turn this off on
+            boards that only talk to a local gateway over the LAN: the BT
+            controller and NimBLE host take about 42 KB of internal
+            DMA-capable RAM plus 41 KB of internal heap at boot, which starves
+            I2S DMA and an on-device wake word of their memory. The setup
+            window (button short press) still starts BLE on demand.
+
     config HOMEHUB_DEV_BUILD
         bool "Dev build (dev signing key + dev-only affordances)"
         default y

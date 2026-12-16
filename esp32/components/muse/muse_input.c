@@ -31,18 +31,24 @@
 #endif
 
 #include "muse_battery.h"
+#include "muse_audio.h"
 #include "muse_ble.h"
 #include "muse_board.h"
 #include "muse_chat.h"
 #include "muse_console.h"
 #include "muse_link.h"
+#include "muse_locale.h"
 #include "muse_mem.h"
 #include "muse_menu.h"
 #include "muse_settings.h"
+#include "muse_recorder.h"
 #include "muse_state.h"
 #include "muse_ui.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
+#ifdef CONFIG_MUSE_HATCH
+#include "muse_token.h"
+#endif
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
 #endif
@@ -81,24 +87,42 @@ static void post(muse_ptt_t type, bool wake)
     xQueueSend(s_queue, &ev, 0);
 }
 
+void muse_input_post_ptt(muse_ptt_t type)
+{
+    if (s_queue) {
+        if (muse_state_asleep()) {
+            muse_state_set_asleep(false);
+        }
+        post(type, false);
+    }
+}
+
 static bool update_power(void);
 
 static void power_off(void)
 {
+    if (muse_recorder_owns_audio()) {
+        muse_recorder_request(MUSE_REC_STOP, NULL);
+        for (int i = 0; i < 250 && muse_recorder_owns_audio(); ++i) vTaskDelay(pdMS_TO_TICKS(20));
+        if (muse_recorder_owns_audio()) {
+            muse_state_set_caption("存储卡仍在保存 · 暂不关机");
+            return;
+        }
+    }
     ESP_LOGI(TAG, "shutting down");
     muse_state_set_asleep(false);
     update_power();
     muse_state_set_progress(0);
     muse_state_set_level(0);
     muse_state_set_mode(MUSE_MODE_OFF);
-    muse_state_set_caption("GOODBYE!");
+    muse_state_set_caption(MUSE_ZH("GOODBYE!", "正在关机"));
     vTaskDelay(pdMS_TO_TICKS(GOODBYE_MS));
     esp_err_t err = muse_board->power_off();
     /* Only reached if the board couldn't power off. */
     vTaskDelay(pdMS_TO_TICKS(500));
     ESP_LOGE(TAG, "power-off failed (%s)", esp_err_to_name(err));
     muse_state_set_mode(MUSE_MODE_IDLE);
-    muse_state_set_caption("COULDN'T POWER OFF");
+    muse_state_set_caption(MUSE_ZH("COULDN'T POWER OFF", "关机失败"));
 }
 
 static void set_asleep(bool asleep, const char *why)
@@ -123,9 +147,9 @@ static void toggle_phone_setup(void)
     muse_ble_status_t b;
     muse_ble_status(&b);
     if (on && b.name[0]) {
-        muse_state_set_caption("PHONE SETUP: %s", b.name);
+        muse_state_set_caption(MUSE_ZH("PHONE SETUP: %s", "手机配对：%s"), b.name);
     } else {
-        muse_state_set_caption("PHONE SETUP %s", on ? "ON" : "OFF");
+        muse_state_set_caption(MUSE_ZH("PHONE SETUP %s", "手机配对%s"), on ? MUSE_ZH("ON", "已开启") : MUSE_ZH("OFF", "已关闭"));
     }
 }
 
@@ -163,7 +187,7 @@ static void aux_button(bool pressed, bool edge)
         if (held == HINT_TICKS) {
             uint32_t v = UINT32_MAX;
             muse_state_caption(saved_caption, sizeof(saved_caption), &v);
-            muse_state_set_caption("HOLD TO POWER OFF");
+            muse_state_set_caption(MUSE_ZH("HOLD TO POWER OFF", "长按关机"));
             hinted = true;
         } else if (held == LONG_TICKS) {
             swallow = true;
@@ -295,6 +319,7 @@ static void keyboard_buttons(unsigned ev)
 /* A pairing prompt wakes the screen and keeps it on; otherwise idle sleeps. */
 static void check_sleep(void)
 {
+    if (muse_recorder_owns_audio()) { set_asleep(false, "TF recording"); return; }
     muse_ble_status_t ble;
     muse_ble_status(&ble);
     bool prompt = ble.passkey || muse_link_state() == MUSE_LINK_CONFIRM;
@@ -570,6 +595,10 @@ static void set_face(const char *name)
  */
 static bool console_command(char *line, bool whole)
 {
+    if (muse_recorder_console(line, whole)) return true;
+#ifdef CONFIG_MUSE_HATCH
+    if (muse_token_console(line, whole)) return true;
+#endif
     if (!strcmp(line, "status")) {
         size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
         char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
@@ -611,6 +640,10 @@ static bool console_command(char *line, bool whole)
         set_face(line + 5);
         return true;
     }
+    if (!strncmp(line, "gesture=", 8)) {
+        muse_ui_bench_touch(line + 8);
+        return true;
+    }
     if (strncmp(line, "chat", 4) != 0) {
         return false;
     }
@@ -642,8 +675,13 @@ static bool console_command(char *line, bool whole)
  * the device's state, "power" the battery meter (muse_battery.h) and
  * "power.reset" starts it over, "nap" sleeps and leaves Wi-Fi at once (as
  * two minutes asleep on battery would; 'w' rejoins), "face=" shows a face
- * (see set_face), and "chat=" sends a typed message to Hatch (see chat_line
- * and tools/muse/chat.py).
+ * (see set_face), "gesture=tap|up|down|ptt|pttlong" feeds a faked touch so the
+ * double-tap mute, the idle page's up/down swipes and the bottom talk button
+ * can be checked without a finger, "gesture=watch" logs the coordinates a real
+ * finger produces and "gesture=log" dumps the last eight presses so the
+ * panel's direction can be settled later (see muse_ui_bench_touch), and "chat="
+ * sends a typed message to Hatch (see
+ * chat_line and tools/muse/chat.py).
  */
 static void serial_task(void *arg)
 {
@@ -675,6 +713,22 @@ static void serial_task(void *arg)
         } else if (c == 'd' || c == 'u') {
             muse_state_poke();
             post(c == 'd' ? MUSE_PTT_DOWN : MUSE_PTT_UP, false);
+        } else if (c == '+' || c == '=') {
+            int v = muse_settings_volume() + 10;
+            if (v > 100) v = 100;
+            muse_settings_set_volume(v);
+            muse_audio_set_volume(v);
+            muse_state_poke();
+            printf("@volume %d%%\n", v);
+            fflush(stdout);
+        } else if (c == '-' || c == '_') {
+            int v = muse_settings_volume() - 10;
+            if (v < 0) v = 0;
+            muse_settings_set_volume(v);
+            muse_audio_set_volume(v);
+            muse_state_poke();
+            printf("@volume %d%%\n", v);
+            fflush(stdout);
         }
     }
 }

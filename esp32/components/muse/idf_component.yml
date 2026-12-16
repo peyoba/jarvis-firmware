@@ -22,14 +22,28 @@ dependencies:
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} != \"none\""
   espressif/esp_codec_dev:
-    version: "~1.5"
+    version: "^1.5"
     public: true
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} != \"none\""
   espressif/esp_lvgl_adapter:
     version: "0.6.4"
     rules:
-      - if: "$CONFIG{MUSE_BOARD_ID} in [\"waveshare_s3_175c\", \"waveshare_s3_175\", \"aipi\", \"m5stack_cardputer_adv\", \"sensecap_watcher\", \"m5stack_sticks3\", \"m5stack_stickc_plus2\", \"m5stack_stopwatch\"]"
+      - if: "$CONFIG{MUSE_BOARD_ID} in [\"waveshare_s3_175c\", \"waveshare_s3_175\", \"aipi\", \"m5stack_cardputer_adv\", \"sensecap_watcher\", \"m5stack_sticks3\", \"m5stack_stickc_plus2\", \"m5stack_stopwatch\", \"korvo_1\"]"
+  espressif/esp_lcd_touch_gt1151:
+    version: "^1.0.0"
+    rules:
+      - if: "$CONFIG{MUSE_BOARD_ID} == \"korvo_1\""
+  # 唤醒词（M6b）：esp-sr 的 WakeNet。模型单独放 model 分区，见 partitions_muse.csv。
+  espressif/esp-sr:
+    version: "2.6.1" # Preserve the verified S31 library/model generation.
+    rules:
+      - if: "$CONFIG{MUSE_BOARD_ID} == \"korvo_1\""
+  # ESP-SR 2.6.1 uses compile_register.cmake, removed from ESP-DL 3.3.16.
+  espressif/esp-dl:
+    version: "3.3.15"
+    rules:
+      - if: "$CONFIG{MUSE_BOARD_ID} == \"korvo_1\""
   waveshare/esp32_s3_touch_amoled_1_75c:
     version: "^3.0.0"
     rules:

@@ -46,6 +46,11 @@ uint32_t muse_pixel_accent(muse_mode_t mode);
 /* Render one frame into Muse's own MUSE_PX_W x MUSE_PX_H grid. */
 void muse_pixel_render(const muse_pose_t *pose);
 
+#ifdef MUSE_DANGO_SWITCH
+/* Call from the display task (or while holding its lock). */
+void muse_pixel_set_avatar(bool girl);
+#endif
+
 /* Size (square, in screen pixels) muse_pixel_scale() blows the grid up to. */
 void muse_pixel_set_size(int px);
 

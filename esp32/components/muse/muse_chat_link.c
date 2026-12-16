@@ -826,6 +826,11 @@ void muse_hatch_turn_begin(void)
     s_turn.phase = T_TALKING;
 }
 
+void muse_hatch_turn_note(bool note)
+{
+    (void)note;   /* the VM files notes from the app, not from a turn */
+}
+
 void muse_hatch_turn_audio(const int16_t *pcm, size_t frames)
 {
     const uint8_t *p = (const uint8_t *)pcm;

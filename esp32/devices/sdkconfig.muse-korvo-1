@@ -1,0 +1,64 @@
+# Espressif ESP32-S31-Korvo-1: 16 MB QIO flash, 16 MB PSRAM (250 MHz),
+# 800x480 RGB touch LCD (GT1151), ES8389 audio codec (speaker + dual mic).
+# CP2102N USB Serial bridge on /dev/cu.usbserial-*, BOOT on GPIO0.
+# Source: https://github.com/espressif/esp-dev-kits/tree/master/examples/esp32-s31-korvo
+# Load after sdkconfig.defaults and sdkconfig.muse; keep credentials in .local.
+
+CONFIG_IDF_TARGET="esp32s31"
+CONFIG_MUSE_BOARD_KORVO_1=y
+CONFIG_HOMEHUB_BUTTON_GPIO=61
+CONFIG_HOMEHUB_WIFI_SSID=""
+CONFIG_HOMEHUB_WIFI_PASSWORD=""
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+
+# Codec support
+CONFIG_CODEC_ES8389_SUPPORT=y
+
+# PSRAM is required for the UI, RGB framebuffers, voice session and tunnel.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_SPEED_250M=y
+# 冷启动 panic 的根因：.text/.rodata 也要从 PSRAM 取指时，Wi-Fi 关源里的
+# pm_get_connectionless_status 读到一个野指针 g_pm（BSS 在 PSRAM 的映射），
+# 每次冷启动寄存器一模一样。关掉 XIP-from-PSRAM 后 3/3 冷启动干净，
+# 内部堆还从 19K 涨到 31K。别再开，也别把 PSRAM 降到 200M（那样 panic 更多）。
+# CONFIG_SPIRAM_XIP_FROM_PSRAM is not set
+CONFIG_SPIRAM_MEMTEST=n
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=12768
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=y
+CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
+
+# FreeRTOS 1000 Hz
+CONFIG_FREERTOS_HZ=1000
+
+# LVGL & UI
+CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
+CONFIG_LV_CACHE_DEF_SIZE=4194304
+CONFIG_LV_IMAGE_HEADER_CACHE_DEF_CNT=32
+CONFIG_LV_FONT_MONTSERRAT_18=y
+CONFIG_LV_FONT_MONTSERRAT_24=y
+CONFIG_LV_FONT_MONTSERRAT_32=y
+CONFIG_LV_FONT_SOURCE_HAN_SANS_SC_16_CJK=y
+
+# Wi-Fi buffers
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
+
+# Audio Volume
+CONFIG_MUSE_DEFAULT_VOLUME=65
+
+# 开机不自动开 BLE 广播（本板只连本地网关，不走 Muse 配对）。
+# BT 控制器 + NimBLE 主机开机要吃掉约 42 KB 内部 DMA 内存和 41 KB 内部堆，
+# 正好卡死 I2S 和唤醒词。需要配对时短按 BOOT 仍会临时拉起 BLE。
+CONFIG_HOMEHUB_BLE_AUTO_ADVERTISE=n
+
+# 自动 OTA（M5）：板子从本地网关 http://<gw>:18888/firmware/ 拉镜像。
+# 只放开明文 http 这一条；镜像本身仍走 SHA-256 + RSA 签名校验和回滚保护。
+CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
+
+# 唤醒词（M6b）：esp-sr WakeNet9「Jarvis」，292 KB，装在 model 分区里。
+# 想再塞第二个唤醒词，加一行别的 SR_WN_WN* 就行。
+CONFIG_MODEL_IN_FLASH=y
+CONFIG_SR_WN_WN9_JARVIS_TTS=y
