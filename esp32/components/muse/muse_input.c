@@ -740,7 +740,8 @@ esp_err_t muse_input_start(QueueHandle_t queue)
         return ESP_FAIL;
     }
     /* Bench-test and setup console; the input still works if it can't start. */
-    xTaskCreate(serial_task, "muse_serial", 3584, NULL, 5, NULL);
+    xTaskCreatePinnedToCoreWithCaps(serial_task, "muse_serial", 6144, NULL, 5,
+                                    NULL, 0, MUSE_BIG_CAPS);
     return ESP_OK;
 }
 

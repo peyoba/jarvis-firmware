@@ -441,13 +441,13 @@ static bool record(bool barge_in, bool auto_turn, size_t *held, char *why, size_
         if (auto_end) {
             break;
         }
-        /* 叫了名字却没接着说：4 秒就收工，不然要举着麦克风跟一屋子静音较劲。 */
-        if (auto_turn && said == 0 && n >= AUTO_QUIET_FRAMES) {
+        /* 叫了名字却没接着说：4 秒内没达到有效说话帧数就收工，避免瞬态噪声锁死 60 秒。 */
+        if (auto_turn && said < VAD_SPEECH_CHUNKS && n >= AUTO_QUIET_FRAMES) {
             silent = true;
             break;
         }
         /* 按着键却一直没声：松手键丢了也不至于录满 60 秒。 */
-        if (!noting && !released && !barge_in && !auto_turn && said == 0
+        if (!noting && !released && !auto_turn && said == 0
             && activity == 0 && n >= pre + SILENT_ABANDON_FRAMES) {
             abandoned = true;
             break;
@@ -684,6 +684,11 @@ static void back_off(void)
 /* Saves the note just recorded to send later. `tried`: Hatch failed it, so it waits out the backoff. */
 static void hold_rec(bool tried)
 {
+    if (s_rec_n == 0) {
+        drop_rec();
+        go_idle(MUSE_ZH("NOTHING HEARD", "没有听清"));
+        return;
+    }
     if (s_held_count >= HELD_MAX) {   /* can_record() leaves room: not expected */
         drop_rec();
         go_idle(MUSE_ZH("COULDN'T SAVE THE NOTE", "语音保存失败"));

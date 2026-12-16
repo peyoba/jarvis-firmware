@@ -41,7 +41,8 @@
 #define MOUNT "/sdcard"
 #define ROOT MOUNT "/BEANS"
 #define PART_FRAMES (MUSE_REC_RATE * 30u)
-#define PCM_BUFFER_BYTES (128u * 1024u)
+#define CHECKPOINT_FRAMES (MUSE_REC_RATE * 5u)
+#define PCM_BUFFER_BYTES (256u * 1024u)
 #define IO_BYTES 8192u
 #define RESPONSE_BYTES 16384u
 #define RESERVE_BYTES (2u * 1024u * 1024u)
@@ -65,7 +66,7 @@ static char s_capture_error[96];
 static muse_rec_meta_t s_meta;
 static char s_dir[96];
 static FILE *s_wav;
-static uint32_t s_part_frames, s_checkpoint;
+static uint32_t s_part_frames, s_checkpoint, s_ui_frames;
 
 typedef struct {
     muse_rec_action_t action;
@@ -187,6 +188,10 @@ static esp_err_t mount_card(void)
     if (err == ESP_OK && mkdir(ROOT, 0700) && errno != EEXIST) err = ESP_FAIL;
     struct stat st;
     if (err == ESP_OK && (stat(ROOT, &st) || !S_ISDIR(st.st_mode))) err = ESP_FAIL;
+    if (err != ESP_OK && s_card) {
+        esp_vfs_fat_sdcard_unmount(MOUNT, s_card);
+        s_card = NULL;
+    }
     io_unlock();
     portENTER_CRITICAL(&s_mux);
     s_view.card_ready = err == ESP_OK;
@@ -296,7 +301,7 @@ esp_err_t muse_recorder_request(muse_rec_action_t action, const char *label)
         for (const unsigned char *p = (const unsigned char *)label; *p; ++p) if (*p < 32 || *p == 127) return ESP_ERR_INVALID_ARG;
         strlcpy(c.label, label, sizeof(c.label));
     }
-    if (xSemaphoreTake(s_control, 0) != pdTRUE) return ESP_ERR_TIMEOUT;
+    if (xSemaphoreTake(s_control, pdMS_TO_TICKS(50)) != pdTRUE) return ESP_ERR_TIMEOUT;
     if (action == MUSE_REC_START && !muse_voice_recorder_claim()) { xSemaphoreGive(s_control); return ESP_ERR_INVALID_STATE; }
     portENTER_CRITICAL(&s_mux);
     muse_rec_state_t previous = s_view.state;
@@ -414,7 +419,7 @@ static int close_part(void)
     if (fclose(s_wav) && !err) err = errno ? errno : EIO;
     s_wav = NULL;
     io_unlock();
-    if (s_part_frames) ++s_meta.segments;
+    if (err == 0 && s_part_frames) ++s_meta.segments;
     s_part_frames = 0;
     return err;
 }
@@ -435,6 +440,8 @@ static int write_pcm(const uint8_t *data, size_t bytes)
             err = close_part();
             if (!err) err = meta_save(s_dir, &s_meta);
             if (err) return err;
+            s_checkpoint = s_meta.frames;
+            free_space();
         }
     }
     return 0;
@@ -485,7 +492,7 @@ static int begin_session(void)
         } else if (err != EEXIST) return err ? err : EIO;
     }
     if (!created) return EEXIST;
-    s_part_frames = s_checkpoint = 0;
+    s_part_frames = s_checkpoint = s_ui_frames = 0;
     xStreamBufferReset(s_pcm);
     s_capture_error[0] = 0;
     s_pause_pending = s_write_failed = false;
@@ -653,12 +660,16 @@ static void writer_task(void *arg)
             s_write_failed = true;
             capture_fault("TF audio write failed; captured files preserved (check recovery)");
         }
-        if (!s_write_failed && s_meta.frames - s_checkpoint >= MUSE_REC_RATE) {
+        if (!s_write_failed && s_meta.frames - s_checkpoint >= CHECKPOINT_FRAMES) {
             if (checkpoint()) capture_fault("TF checkpoint failed; audio files preserved");
-            free_space(); muse_recorder_status(&v);
+            muse_recorder_status(&v);
             if (v.free_bytes < RESERVE_BYTES) capture_fault("TF card nearly full; stopped before exhausting space");
+        }
+        if (!s_write_failed && s_meta.frames - s_ui_frames >= MUSE_REC_RATE) {
+            s_ui_frames = s_meta.frames;
+            muse_recorder_status(&v);
             uint32_t seconds = v.frames / MUSE_REC_RATE;
-            muse_state_set_caption("%s %u:%02u:%02u · 本地保存 · 重点%u", v.state == MUSE_REC_PAUSED ? "已暂停" : "● 录音豆",
+            muse_state_set_caption("%s %u:%02u:%02u · 本地保存 · 重点%u", v.state == MUSE_REC_PAUSED ? "已暂停" : "• 录音豆",
                 (unsigned)(seconds / 3600), (unsigned)(seconds / 60 % 60), (unsigned)(seconds % 60), (unsigned)v.markers);
             muse_state_set_progress((float)v.frames / MUSE_REC_MAX_FRAMES);
         }
@@ -838,7 +849,7 @@ static void sync_task(void *arg)
     while (!__atomic_load_n(&s_initialized, __ATOMIC_ACQUIRE)) vTaskDelay(1);
     int64_t next = 0;
     for (;;) {
-        if (!s_scan_ready || !s_card) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
+        if (!s_scan_ready || !s_card || muse_recorder_owns_audio()) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
         int64_t now = esp_timer_get_time();
         if (!s_sync_now && now < next) { vTaskDelay(pdMS_TO_TICKS(500)); continue; }
         s_sync_now = false;

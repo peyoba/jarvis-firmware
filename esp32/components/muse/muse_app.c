@@ -87,6 +87,8 @@ void muse_app_run(const muse_board_t *board)
 
     /* Let the boot animation (flame ignites, eyes open) play out. */
     vTaskDelay(pdMS_TO_TICKS(1400));
+    /* Start Hatch/Jarvis client before voice_task so audio buffers & queues exist. */
+    muse_hatch_start();
     if (muse_voice_start(q) != ESP_OK) {
         ESP_LOGE(TAG, "voice pipeline unavailable");
     } else {
@@ -94,7 +96,6 @@ void muse_app_run(const muse_board_t *board)
         muse_state_set_caption("%s", "");   /* the button icons say how to talk */
     }
 
-    muse_hatch_start();
     /* Home Link owns the radios; these just hand it the saved settings. */
     muse_wifi_apply();
     muse_ble_apply();
