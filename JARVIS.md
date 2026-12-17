@@ -2,24 +2,24 @@
 
 这是基于 [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) 的 Korvo / Jarvis 固件开发仓库。沿用现有 Git 历史，不重新初始化 `.git`，不把 Obsidian Vault 或外层工程目录一起入库。上游介绍与授权条款保留在 [README.md](README.md) 和 [LICENSE](LICENSE)。
 
-当前整理只调整入库边界、本地配置加载与说明；Korvo 驱动、UI、语音、唤醒和网关等已有开发改动仍需审阅、测试和提交。这里不是已发布固件的质量认证。
+当前仓库已包含 Korvo-1 驱动、简体中文 UI、WakeNet9 本地唤醒词、TF 卡长录音豆、Token 独立页、双小团子头像切换、统一 `muse_gateway` 客户端与本地 LAN OTA 校验修复（详见提交历史）。这里仍不是量产级安全认证，涉及公网部署前请按需替换签名私钥与传输层配置。
 
 ## 1. 仓库边界与入口
 
-Git 根目录是本说明所在的 `firmware/`。从该目录运行 Git 命令，从 `esp32/` 运行固件构建命令。
+Git 根目录是本说明所在的 `firmware/`。`origin` 保留指向 Meta 上游 `facebookincubator/muse-gadget-sdk`，个人发布远程为 `publish`（`https://github.com/peyoba/jarvis-firmware.git`）。从 `firmware/` 运行 Git 命令，从 `esp32/` 运行固件构建命令。
 
 ```text
 firmware/
-├── .git/                         # 现有 SDK 历史
+├── .git/                         # 保留上游 SDK 历史 + Korvo/Jarvis 提交
 ├── README.md / JARVIS.md / LICENSE
 ├── esp32/
-│   ├── main/                     # app_main、网络、OTA、待机页及屏幕推送
-│   ├── components/muse/          # UI、语音和 Jarvis 网关客户端
+│   ├── main/                     # app_main、网络、OTA 轮询、待机页及屏幕推送
+│   ├── components/muse/          # UI、中文与字库、语音/唤醒、录音豆、Token 页、统一网关客户端
 │   ├── devices/                  # 可入库的公共板级配置及空值模板
-│   ├── tools/muse/               # 构建、串口识别及调试工具
-│   ├── tests/                    # 主机侧测试
+│   ├── tools/muse/               # 构建、串口识别、头像打包及看板预览工具
+│   ├── tests/                    # 主机侧单元测试（含 197 项用例）
 │   ├── sdkconfig.defaults
-│   └── partitions_muse.csv
+│   └── partitions_muse.csv       # 4M+4M OTA + 4M WakeNet model 分区
 └── linux/                        # 保留上游 Linux SDK，不是 Korvo 构建入口
 ```
 
@@ -28,11 +28,17 @@ firmware/
 | 文件 | 用途 |
 |---|---|
 | [`esp32/main/main.c`](esp32/main/main.c) | `app_main()` 入口 |
-| [`esp32/main/app.c`](esp32/main/app.c) | 设备生命周期和主逻辑 |
-| [`esp32/components/muse/boards/board_korvo_1.c`](esp32/components/muse/boards/board_korvo_1.c) | Korvo 显示、触摸、音频和按键驱动 |
-| [`esp32/components/muse/muse_chat_jarvis.c`](esp32/components/muse/muse_chat_jarvis.c) | 本地 Jarvis 网关交互 |
-| [`esp32/devices/sdkconfig.muse-korvo-1`](esp32/devices/sdkconfig.muse-korvo-1) | `esp32s31` 公共板配置 |
+| [`esp32/main/app.c`](esp32/main/app.c) | 设备生命周期、本地网关 OTA 校验与主逻辑 |
+| [`esp32/components/muse/boards/board_korvo_1.c`](esp32/components/muse/boards/board_korvo_1.c) | Korvo-1 显示、GT1151 触摸、ES8389 音频和按键驱动 |
+| [`esp32/components/muse/muse_gateway.c`](esp32/components/muse/muse_gateway.c) | 统一网关 URL 解析、`X-Jarvis-Token` 鉴权、有界 HTTP GET 与 UTF-8 裁剪 |
+| [`esp32/components/muse/muse_chat_jarvis.c`](esp32/components/muse/muse_chat_jarvis.c) | 本地 Jarvis 网关语音对话与模式同步客户端 |
+| [`esp32/components/muse/muse_wake.c`](esp32/components/muse/muse_wake.c) | WakeNet9「Jarvis」本地唤醒词 |
+| [`esp32/components/muse/muse_recorder.c`](esp32/components/muse/muse_recorder.c) | TF 卡长录音豆落盘、崩溃恢复与网关同步（配套 `_store.c` / `_ui.c`） |
+| [`esp32/components/muse/muse_token.c`](esp32/components/muse/muse_token.c) | 全屏今日 Token 用量独立页 |
+| [`esp32/components/muse/muse_locale.h`](esp32/components/muse/muse_locale.h) | Korvo 简体中文开关与 CJK 字库绑定 |
+| [`esp32/devices/sdkconfig.muse-korvo-1`](esp32/devices/sdkconfig.muse-korvo-1) | `esp32s31` 公共板配置（关闭 PSRAM XIP、默认关闭开机 BLE、开启 WakeNet9） |
 | [`esp32/tools/muse/board.sh`](esp32/tools/muse/board.sh) | `korvo` 构建 / 烧录入口 |
+| [`esp32/tools/muse/prepare_owner_avatar.py`](esp32/tools/muse/prepare_owner_avatar.py) / [`prepare_dango_girl.py`](esp32/tools/muse/prepare_dango_girl.py) | 本地双小团子 RGB565 位图头像打包脚本（资源留在 gitignored `components/muse/avatar/`） |
 
 外层 `muse-gadget-sdk` 若为指向本目录的符号链接，只是同一仓库的另一个入口，不要再初始化一份仓库。
 
@@ -91,55 +97,25 @@ python3 -m unittest discover -s tests -p 'test_muse_board_defaults.py' -v
 python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
-正常构建产物位于 `esp32/build-muse-korvo-1/`；bench 构建位于 `build-muse-korvo-1-bench/`。构建脚本会清理共享的 `managed_components/` 和 `dependencies.lock`，不要并行构建不同板型；运行依赖它们的主机测试前要确保依赖已准备。
+正常构建产物位于 `esp32/build-muse-korvo-1/`（含双头像配置时可在独立目录如 `build-muse-korvo-1-dango-switch/` 用 `idf.py -B <dir> build` 增量构建，避免 `board.sh` 清理 `managed_components/`）。运行依赖 `cJSON` 的主机测试（如 `test_muse_token_page.py`）前要确保 `managed_components/` 已准备。
 
-烧录前识别实际连接的开发板、检查镜像与分区大小；按 `esp32/AGENTS.md` 及对应板说明操作。整理仓库不包含烧录或清空 NVS，不能把已有 `.bin` 文件当作本次编译成功的证据。
+烧录前识别实际连接的开发板、检查镜像与分区大小；仅更新应用固件且保留 NVS 配网/令牌与唤醒词分区时，可在激活 ESP-IDF 后只写 `0x20000` 的 `muse-gadget.bin`。
 
-Jarvis 语音、待机信息、屏幕推送和 OTA 依赖**另行部署的本地网关**，不是克隆本仓库就自动可用。当前客户端读取设备主机设置，部分模块保留开发期的局域网 fallback 地址；换网络时要核对主机设置和对应客户端地址，不能默认旧地址通用。
+Jarvis 语音、待机信息、屏幕推送、长录音豆同步与 OTA 依赖**另行部署的本地网关**（配套仓库：`peyoba/jarvis-gateway`），不是克隆本仓库就自动可用。统一网关客户端（`muse_gateway.c`）读取 NVS 中的 `hatch.host` 与 `hatch.token`（支持 `host`、`host:port`、`http(s)://...`），未配置或保留默认占位符时拒绝发起请求。
 
-## 4. 提交前检查
+## 4. 提交与推送规范
 
-以下命令从 `firmware/` 运行：
+日常开发后从 `firmware/` 核对忽略规则、运行全部主机单测（`test_*.py`）与 ESP-IDF 实机编译，再提交并推送至个人远程 `publish`（不要把 PAT 写入 `.git/config`，不要误推上游 `origin`）：
 
 ```sh
+# 核对工作区与敏感文件忽略状态
 git status --short
-git diff --stat
-git diff --check
-
-# 应显示被忽略的凭据与产物
 git check-ignore -v esp32/sdkconfig.token \
   esp32/devices/sdkconfig.muse-korvo-1.local esp32/build-muse-korvo-1/
 
-# 查看可入库候选；这里不应出现真实令牌、本地覆盖、备份或构建目录
-git ls-files --cached --others --exclude-standard
+# 运行全部主机侧测试
+cd esp32 && python3 -m unittest discover -s tests -p 'test_*.py'
 
-# 先检查候选，再暂存源码、公共配置、测试和说明
-# 确认工作区都属于本次开发后，也可用 git add -A；不要用 git add -f 加入凭据。
-git add README.md JARVIS.md .gitignore esp32/
-git diff --cached --stat
-git diff --cached --check
-# 私下检查暂存差异，确认没有凭据后才提交
-git diff --cached
-git commit -m "feat: add Korvo Jarvis firmware and local config templates"
+# 走 gh 凭证助手通过 HTTPS 推送到 publish/main（不写入明文令牌）
+cd .. && git -c credential.helper='!gh auth git-credential' push publish main
 ```
-
-当前整理没有运行 `git add` 或 `git commit`，原有开发修改仍在工作区。不要将令牌、Wi-Fi 密码、私钥或完整固件包混入提交。
-
-## 5. 后续推送到自己的远程仓库
-
-现有 `origin` 指向 Muse SDK 上游；整理阶段保持它不变。推荐先在自己的账号下创建**空远程仓库**（不预建 README / LICENSE / `.gitignore`），再增加单独的 `publish` 远程，避免误推上游：
-
-```sh
-# 从 firmware/ 运行；先核对现有远程，在本机查看即可
-git remote -v
-
-# 将下面的占位值换成你自己的 SSH 或 HTTPS URL；不要把 PAT 写入 URL
-git remote add publish <YOUR_REMOTE_URL>
-
-# 在完成审阅、测试和 commit 后推送当前 main 分支
-git push -u publish main
-```
-
-若已有 `publish`，先确认其地址，不要盲目覆盖。若远程不是空仓库，应先获取并检查其历史，再决定合并方式，不要直接强推。此流程保留上游历史，会把 `main` 的可达历史一起推送；本机的 token、Wi-Fi 覆盖和构建产物不会随未跟踪文件一起推送。
-
-远程 URL、认证与实际提交 / 推送在用户确认后再执行。本次没有更改远程、分支或暂存区。
